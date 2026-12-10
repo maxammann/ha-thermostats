@@ -56,6 +56,15 @@ def encode_day(transitions: Sequence[Transition]) -> str:
     return " ".join(f"{item.time}/{item.temperature:g}" for item in transitions)
 
 
+def matches_reported_day(transitions: Sequence[Transition], reported: str) -> bool:
+    """Zigbee2MQTT pads the TRVZB's six slots by repeating the final slot."""
+    expected = encode_day(transitions).split()
+    actual = reported.split()
+    return actual[:len(expected)] == expected and all(
+        slot == expected[-1] for slot in actual[len(expected):]
+    )
+
+
 def serialize_week(week: Mapping[str, Sequence[Transition]]) -> dict[str, list[dict]]:
     """Store and expose the validated schedule in the same shape as YAML."""
     return {

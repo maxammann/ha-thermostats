@@ -24,7 +24,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
 from .controller import RoomController
-from .schedule import DAYS, encode_day, parse_week, serialize_week, temperature_at
+from .schedule import DAYS, encode_day, matches_reported_day, parse_week, serialize_week, temperature_at
 from .valve import ValveLimits
 from .panel import async_register as async_register_panel
 
@@ -62,6 +62,8 @@ class Room:
         self.last_sensor_value: float | None = None
         self.sensor_was_local = False
         self.smart_control_warned = False
+        self.reported_schedules: dict[str, str] = {}
+        self.next_schedule_retry: datetime | None = None
 
 
 class Coordinator:
@@ -136,6 +138,7 @@ class Coordinator:
         for room in self.rooms.values():
             await self._write_limits(room)
             await self._write_schedule(room)
+            room.next_schedule_retry = datetime.now(timezone.utc) + timedelta(minutes=5)
             await self._mirror_sensor(room, force=True)
             await self._publish(
                 room,
@@ -218,7 +221,21 @@ class Coordinator:
             self._schedule_overrides = overrides
             room.week = week
             await self._write_schedule(room)
+            room.next_schedule_retry = datetime.now(timezone.utc) + timedelta(minutes=5)
             await self._reconcile(room)
+
+    async def _repair_schedule(self, room: Room) -> None:
+        """Retry one unconfirmed valve day at a time without flooding Zigbee."""
+        now = datetime.now(timezone.utc)
+        if room.next_schedule_retry is not None and now < room.next_schedule_retry:
+            return
+        for day in DAYS:
+            reported = room.reported_schedules.get(day)
+            if reported is not None and not matches_reported_day(room.week[day], reported):
+                await self._write_schedule(room, days=(day,))
+                room.next_schedule_retry = now + timedelta(minutes=5)
+                _LOGGER.warning("%s: retrying stale %s valve schedule", room.name, day)
+                return
 
     async def _reconcile(self, room: Room) -> None:
         now = datetime.now(timezone.utc)
@@ -249,6 +266,10 @@ class Coordinator:
                 room.smart_control_warned = False
             before = room.controller.manual_until
             room.controller.observe(payload, datetime.now(timezone.utc))
+            for day in DAYS:
+                reported = payload.get(f"weekly_schedule_{day}")
+                if isinstance(reported, str):
+                    room.reported_schedules[day] = reported
             if before != room.controller.manual_until:
                 if room.controller.manual_until is not None:
                     _LOGGER.info(
@@ -260,6 +281,7 @@ class Coordinator:
                     _LOGGER.info("%s returned to scheduled mode", room.name)
                 await self._save_deadlines()
             await self._reconcile(room)
+            await self._repair_schedule(room)
 
     async def _save_deadlines(self) -> None:
         if self.dry_run:
@@ -331,6 +353,7 @@ class Coordinator:
     async def _locked_reconcile(self, room: Room) -> None:
         async with room.lock:
             await self._reconcile(room)
+            await self._repair_schedule(room)
 
     @callback
     def _timer(self, now: datetime) -> None:

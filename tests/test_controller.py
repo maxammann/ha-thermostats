@@ -8,7 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components" / "trv_schedule"))
 
 from controller import RoomController  # noqa: E402
-from schedule import DAYS, encode_day, parse_day, parse_week, temperature_at  # noqa: E402
+from schedule import DAYS, encode_day, matches_reported_day, parse_day, parse_week, temperature_at  # noqa: E402
 from valve import ValveLimits  # noqa: E402
 
 T0 = datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc)
@@ -22,6 +22,9 @@ class ScheduleTests(unittest.TestCase):
             {"at": "11:00", "temperature": 16},
         ])
         self.assertEqual(encode_day(day), "00:00/16 09:00/20 11:00/16")
+        self.assertTrue(matches_reported_day(day, "00:00/16 09:00/20 11:00/16 11:00/16 11:00/16 11:00/16"))
+        self.assertFalse(matches_reported_day(day, "00:00/18 09:00/20 11:00/16"))
+        self.assertFalse(matches_reported_day(day, "00:00/16 09:00/20 11:00/16 18:00/20"))
         week = parse_week({name: [
             {"at": "00:00", "temperature": 16},
             {"at": "09:00", "temperature": 20},
