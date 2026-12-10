@@ -1,0 +1,29 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+const source = fs.readFileSync("custom_components/trv_schedule/frontend/week-planner.js", "utf8");
+const context = vm.createContext({HTMLElement: class {}, customElements: {define() {}}});
+vm.runInContext(source, context);
+const insert = (rows, start, end, temperature) => JSON.parse(JSON.stringify(
+  vm.runInContext(`insertInterval(${JSON.stringify(rows)}, ${start}, ${end}, ${temperature})`, context)
+));
+
+const base = [
+  {at: "00:00", temperature: 16},
+  {at: "08:15", temperature: 20},
+  {at: "11:30", temperature: 16},
+];
+assert.deepEqual(insert(base, 540, 660, 21), [
+  ...base.slice(0, 2),
+  {at: "09:00", temperature: 21},
+  {at: "11:00", temperature: 20},
+  base[2],
+]);
+assert.deepEqual(insert(base, 0, 1440, 18), [{at: "00:00", temperature: 18}]);
+assert.deepEqual(insert(base, 480, 720, 19), [
+  base[0],
+  {at: "08:00", temperature: 19},
+  {at: "12:00", temperature: 16},
+]);
+console.log("week planner interval tests passed");

@@ -1,0 +1,7 @@
+{
+  "config": {
+    "abort": {
+      "requires_yaml": "Add the rooms to configuration.yaml first; then use Configure to open the weekly planner."
+    }
+  }
+}

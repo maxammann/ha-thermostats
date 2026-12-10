@@ -25,8 +25,23 @@ into HA's `configuration.yaml`. Replace the Zigbee2MQTT friendly name, helper
 entity IDs, and optional room temperature sensor with your own values. Add
 all seven days for every room. A room without a separate thermometer can omit
 `room_sensor`; the TRV then uses its radiator sensor. Restart Home Assistant
-after changing the YAML or updating the integration. This integration has no
-UI config flow.
+after changing the YAML or updating the integration. The YAML block defines
+rooms and provides each room's initial schedule.
+
+After startup, open **Settings → Devices & services → TRV Schedule Controller →
+Configure** for the built-in weekly planner. Select a room, click one or more
+existing time blocks, choose a temperature, and assign it. To add a heating
+period, choose its days, start and end, then add it. **Save** validates the
+whole week and writes all seven days to that valve. Invalid plans remain in
+the editor with an error message; the valve is not changed. The 30-minute
+choices for new blocks do not round existing YAML transition times.
+
+Planner edits are stored in Home Assistant's `.storage` and override only that
+room's YAML schedule on restart. **Reset to YAML** removes its override and
+immediately restores the YAML schedule on the valve. Keep the YAML schedule as
+a fallback. Changing non-schedule YAML settings still requires a restart.
+The planner is available to Home Assistant administrators only. It also opens
+directly at `/trv-schedule` if the integration tile has not refreshed yet.
 
 Each day needs a transition at `00:00` and can have at most six transitions.
 Temperatures must be 4–35°C in 0.5°C steps. The valve changes its target at

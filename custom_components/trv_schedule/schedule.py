@@ -56,6 +56,14 @@ def encode_day(transitions: Sequence[Transition]) -> str:
     return " ".join(f"{item.time}/{item.temperature:g}" for item in transitions)
 
 
+def serialize_week(week: Mapping[str, Sequence[Transition]]) -> dict[str, list[dict]]:
+    """Store and expose the validated schedule in the same shape as YAML."""
+    return {
+        day: [{"at": item.time, "temperature": item.temperature} for item in week[day]]
+        for day in DAYS
+    }
+
+
 def temperature_at(week: Mapping[str, Sequence[Transition]], local_now: datetime) -> float:
     """Find the active target; used only when pause needs a fallback target."""
     day = DAYS[local_now.weekday()]

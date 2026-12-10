@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 import voluptuous as vol
 
 from homeassistant.components import mqtt
+from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, EVENT_STATE_CHANGED, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.discovery import async_load_platform
@@ -23,8 +24,9 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
 from .controller import RoomController
-from .schedule import DAYS, encode_day, parse_week, temperature_at
+from .schedule import DAYS, encode_day, parse_week, serialize_week, temperature_at
 from .valve import ValveLimits
+from .panel import async_register as async_register_panel
 
 DOMAIN = "trv_schedule"
 _LOGGER = logging.getLogger(__name__)
@@ -77,6 +79,9 @@ class Coordinator:
         self.rooms: dict[str, Room] = {}
         self._listeners: dict[str, set[Callable[[], None]]] = {}
         self.store = Store(hass, 1, f"{DOMAIN}.manual_deadlines")
+        self.schedule_store = Store(hass, 1, f"{DOMAIN}.weekly_schedules")
+        self._schedule_overrides: dict[str, dict] = {}
+        self._schedule_lock = asyncio.Lock()
         self._last_saved: dict[str, str] = {}
         self._store_lock = asyncio.Lock()
         self._unsubs: list = []
@@ -86,14 +91,26 @@ class Coordinator:
         if not await mqtt.async_wait_for_mqtt_client(self.hass):
             raise RuntimeError("The HA MQTT integration is unavailable")
         saved = await self.store.async_load() or {}
+        stored_overrides = await self.schedule_store.async_load() or {}
+        self._schedule_overrides = dict(stored_overrides) if isinstance(stored_overrides, dict) else {}
+        cleaned_overrides = not isinstance(stored_overrides, dict)
         self._last_saved = dict(saved)
         for raw in self.raw_rooms:
             room = Room(raw, self.manual_minutes, saved.get(str(raw["name"])))
+            if room.name in self._schedule_overrides:
+                try:
+                    room.week = parse_week(self._schedule_overrides[room.name])
+                except (ValueError, KeyError, TypeError, AttributeError) as err:
+                    _LOGGER.warning("Ignoring invalid saved schedule for %s: %s", room.name, err)
+                    self._schedule_overrides.pop(room.name)
+                    cleaned_overrides = True
             if room.name in self.rooms:
                 raise ValueError(f"Duplicate room name: {room.name}")
             if any(other.friendly_name == room.friendly_name for other in self.rooms.values()):
                 raise ValueError(f"Duplicate Zigbee2MQTT friendly name: {room.friendly_name}")
             self.rooms[room.name] = room
+        if cleaned_overrides:
+            await self.schedule_store.async_save(self._schedule_overrides)
 
         for room in self.rooms.values():
             self._unsubs.append(
@@ -159,14 +176,49 @@ class Coordinator:
             room, self.valve_limits.mqtt_payload(), "global valve limits"
         )
 
-    async def _write_schedule(self, room: Room) -> None:
+    async def _write_schedule(self, room: Room, days=DAYS) -> None:
         # Z2M documents these fields as write-only; send every day at startup.
-        for day in DAYS:
+        for day in days:
             await self._publish(
                 room,
                 {f"weekly_schedule_{day}": encode_day(room.week[day])},
-                "initial weekly schedule",
+                "weekly schedule",
             )
+
+    def schedule_data(self) -> dict:
+        """Return editable schedules without exposing MQTT names or entity IDs."""
+        return {
+            "dry_run": self.dry_run,
+            "rooms": [
+                {
+                    "name": room.name,
+                    "label": room.name.replace("_", " ").title(),
+                    "source": "editor" if room.name in self._schedule_overrides else "yaml",
+                    "week": serialize_week(room.week),
+                }
+                for room in self.rooms.values()
+            ],
+        }
+
+    async def set_schedule(self, name: str, raw_week: dict | None) -> None:
+        """Persist a UI override, then send all seven valve days."""
+        room = self.rooms[name]
+        if raw_week is None:
+            source = next(raw for raw in self.raw_rooms if str(raw["name"]) == name)
+            week = parse_week(source["schedule"])
+        else:
+            week = parse_week(raw_week)
+        async with self._schedule_lock, room.lock:
+            overrides = dict(self._schedule_overrides)
+            if raw_week is None:
+                overrides.pop(name, None)
+            else:
+                overrides[name] = serialize_week(week)
+            await self.schedule_store.async_save(overrides)
+            self._schedule_overrides = overrides
+            room.week = week
+            await self._write_schedule(room)
+            await self._reconcile(room)
 
     async def _reconcile(self, room: Room) -> None:
         now = datetime.now(timezone.utc)
@@ -315,7 +367,16 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         _LOGGER.error("Could not start TRV schedule prototype: %s", err)
         return False
     hass.data[DOMAIN] = coordinator
+    await async_register_panel(hass)
+    hass.async_create_task(
+        hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_IMPORT}, data={})
+    )
     hass.async_create_task(
         async_load_platform(hass, Platform.SENSOR, DOMAIN, config[DOMAIN], config)
     )
     return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """The YAML-backed entry exposes this integration's configuration panel."""
+    return DOMAIN in hass.data
