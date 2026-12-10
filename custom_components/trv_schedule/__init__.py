@@ -24,7 +24,7 @@ from homeassistant.helpers.storage import Store
 
 from .controller import RoomController
 from .schedule import DAYS, encode_day, parse_week, temperature_at
-from .valve import ValveLimits
+from .valve import ValveSettings
 
 DOMAIN = "trv_schedule"
 _LOGGER = logging.getLogger(__name__)
@@ -37,11 +37,18 @@ def _is_on(hass: HomeAssistant, entity_id: str | None) -> bool:
 
 
 class Room:
-    def __init__(self, raw: dict, manual_minutes: int, saved_until: str | None) -> None:
+    def __init__(
+        self,
+        raw: dict,
+        manual_minutes: int,
+        saved_until: str | None,
+        valve_settings: ValveSettings,
+    ) -> None:
         self.name = str(raw["name"])
         self.friendly_name = str(raw["friendly_name"])
         self.room_sensor = raw.get("room_sensor")
         self.local_vacation = raw.get("local_vacation")
+        self.valve_settings = valve_settings
         self.week = parse_week(raw["schedule"])
         self.away_temperature = float(raw.get("away_temperature", 16))
         if self.away_temperature * 2 != int(self.away_temperature * 2):
@@ -60,6 +67,7 @@ class Room:
         self.last_sensor_value: float | None = None
         self.sensor_was_local = False
         self.smart_control_warned = False
+        self.observed_smart_adaptive: bool | None = None
 
 
 class Coordinator:
@@ -72,7 +80,8 @@ class Coordinator:
         self.manual_minutes = int(raw.get("manual_minutes", 60))
         if self.manual_minutes < 1:
             raise ValueError("manual_minutes must be positive")
-        self.valve_limits = ValveLimits.from_config(raw.get("valve_limits"))
+        self.raw_config = raw
+        ValveSettings.from_config(raw)
         self.raw_rooms = raw["rooms"]
         self.rooms: dict[str, Room] = {}
         self._listeners: dict[str, set[Callable[[], None]]] = {}
@@ -88,7 +97,12 @@ class Coordinator:
         saved = await self.store.async_load() or {}
         self._last_saved = dict(saved)
         for raw in self.raw_rooms:
-            room = Room(raw, self.manual_minutes, saved.get(str(raw["name"])))
+            room = Room(
+                raw,
+                self.manual_minutes,
+                saved.get(str(raw["name"])),
+                ValveSettings.from_config(self.raw_config, raw),
+            )
             if room.name in self.rooms:
                 raise ValueError(f"Duplicate room name: {room.name}")
             if any(other.friendly_name == room.friendly_name for other in self.rooms.values()):
@@ -117,12 +131,16 @@ class Coordinator:
             self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._stop)
         )
         for room in self.rooms.values():
-            await self._write_limits(room)
+            await self._write_valve_settings(room)
             await self._write_schedule(room)
             await self._mirror_sensor(room, force=True)
             await self._publish(
                 room,
-                {"system_mode": "", "occupied_heating_setpoint": ""},
+                {
+                    "system_mode": "",
+                    "occupied_heating_setpoint": "",
+                    "smart_temperature_control": "",
+                },
                 "initial state query",
                 suffix="get",
             )
@@ -154,10 +172,9 @@ class Coordinator:
         )
         _LOGGER.info("Sent %s: %s (%s)", room.name, payload, reason)
 
-    async def _write_limits(self, room: Room) -> None:
-        await self._publish(
-            room, self.valve_limits.mqtt_payload(), "global valve limits"
-        )
+    async def _write_valve_settings(self, room: Room) -> None:
+        for payload in room.valve_settings.mqtt_payloads():
+            await self._publish(room, payload, "global valve settings")
 
     async def _write_schedule(self, room: Room) -> None:
         # Z2M documents these fields as write-only; send every day at startup.
@@ -186,15 +203,20 @@ class Coordinator:
 
     async def _handle_report(self, room: Room, payload: dict) -> None:
         async with room.lock:
-            if payload.get("smart_temperature_control") is True:
-                if not room.smart_control_warned:
+            observed_adaptive = payload.get("smart_temperature_control")
+            if isinstance(observed_adaptive, bool):
+                room.observed_smart_adaptive = observed_adaptive
+                mismatch = observed_adaptive != room.valve_settings.smart_adaptive
+                if mismatch and not self.dry_run and not room.smart_control_warned:
                     _LOGGER.warning(
-                        "%s has smart temperature control enabled; Zigbee2MQTT may ignore the valve opening limit",
+                        "%s reports smart_temperature_control=%s, but configuration requests %s",
                         room.name,
+                        observed_adaptive,
+                        room.valve_settings.smart_adaptive,
                     )
                     room.smart_control_warned = True
-            elif payload.get("smart_temperature_control") is False:
-                room.smart_control_warned = False
+                elif not mismatch:
+                    room.smart_control_warned = False
             before = room.controller.manual_until
             room.controller.observe(payload, datetime.now(timezone.utc))
             if before != room.controller.manual_until:

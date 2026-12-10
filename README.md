@@ -56,15 +56,28 @@ One read-only enum sensor per room explains the selected policy: `Zeitplan`,
 `Manuell`, `Urlaub`, `Pausiert`, or `Warte auf Ventil` until the first valve
 report. Its attributes include the reported and requested valve modes, the
 scheduled target, the preferred temperature source, and `manual_until` for
-an active override. `dry_run` distinguishes a preview from live control. The
-existing Zigbee2MQTT climate entity remains the thermostat shown in HA.
+an active override. The `smart_adaptive_requested` and
+`smart_adaptive_reported` attributes show the configured and observed valve
+setting. `dry_run` distinguishes a preview from live control. The existing
+Zigbee2MQTT climate entity remains the thermostat shown in HA.
 
-The global `valve_limits` block sets a minimum opening when the TRV closes and
-a maximum opening when it heats. The example uses 0% and 100%, allowing full
-closure and full opening. For example, a future 10% minimum is sent as a
-`valve_closing_degree` of 90. The integration writes both limits at startup;
-the TRV still decides when to open or close. Zigbee2MQTT says its
-`smart_temperature_control` setting makes opening-degree control unavailable.
+`smart_adaptive` is a global boolean option, defaulting to `false`; an
+individual room may override it. When false, the integration disables the
+TRV's Smart Adaptive Mode and applies the global `valve_limits`. The example
+uses 0% and 100%, allowing full closure and full opening. For example, a 10%
+minimum is sent as a `valve_closing_degree` of 90. When true, the integration
+enables the TRV's PID-based Smart Adaptive Mode and does not send valve-limit
+commands. Nondefault valve limits cannot be combined with Smart Adaptive Mode;
+setup fails with a configuration error. A room override lets you trial the
+mode on one valve while other rooms use the global default. These settings are
+written at startup, so changing them in YAML requires an HA restart. Keep
+`dry_run: true` when previewing either mode.
+
+Zigbee2MQTT says opening-degree control and temperature accuracy are
+unavailable in Smart Adaptive Mode. Firmware 1.4.9 fixes a modulation bug,
+but it does not guarantee that adaptive control will avoid overshoot in every
+room. Start with one valve and compare its temperature history before enabling
+the mode in other rooms.
 
 ## Limits
 

@@ -1,4 +1,4 @@
-"""Validate intuitive valve limits and encode the SONOFF TRVZB controls."""
+"""Validate and encode the SONOFF TRVZB's temperature control settings."""
 
 from __future__ import annotations
 
@@ -35,3 +35,26 @@ class ValveLimits:
             "valve_opening_degree": self.maximum_open_percent,
             "valve_closing_degree": 100 - self.minimum_open_percent,
         }
+
+
+@dataclass(frozen=True)
+class ValveSettings:
+    smart_adaptive: bool
+    limits: ValveLimits
+
+    @classmethod
+    def from_config(
+        cls, raw: Mapping[str, object], room: Mapping[str, object] | None = None
+    ) -> ValveSettings:
+        adaptive = (room or {}).get("smart_adaptive", raw.get("smart_adaptive", False))
+        if not isinstance(adaptive, bool):
+            raise ValueError("smart_adaptive must be true or false")
+        limits = ValveLimits.from_config(raw.get("valve_limits"))
+        if adaptive and limits != ValveLimits():
+            raise ValueError("smart_adaptive cannot be combined with nondefault valve_limits")
+        return cls(adaptive, limits)
+
+    def mqtt_payloads(self) -> tuple[dict[str, bool | int], ...]:
+        if self.smart_adaptive:
+            return ({"smart_temperature_control": True},)
+        return ({"smart_temperature_control": False}, self.limits.mqtt_payload())
