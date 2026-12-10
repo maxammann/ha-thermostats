@@ -1,0 +1,33 @@
+# Copy this block into Home Assistant's configuration.yaml and replace the
+# friendly name and entity IDs with values from your own installation.
+trv_schedule:
+  dry_run: true
+  mqtt_prefix: zigbee2mqtt
+  manual_minutes: 60
+  valve_limits:
+    minimum_open_percent: 0
+    maximum_open_percent: 100
+  global_vacation: input_boolean.vacation
+  pause: input_boolean.heating_schedule_pause
+  rooms:
+    - name: Living Room
+      friendly_name: living_room_trv
+      local_vacation: input_boolean.living_room_vacation
+      room_sensor: sensor.living_room_temperature
+      away_temperature: 16
+      schedule:
+        monday: &weekday
+          - {at: '00:00', temperature: 16}
+          - {at: '18:00', temperature: 20}
+          - {at: '23:00', temperature: 16}
+        tuesday: *weekday
+        wednesday: *weekday
+        thursday: *weekday
+        friday: *weekday
+        saturday: &weekend
+          - {at: '00:00', temperature: 16}
+          - {at: '09:00', temperature: 20}
+          - {at: '11:00', temperature: 16}
+          - {at: '18:00', temperature: 20}
+          - {at: '23:00', temperature: 16}
+        sunday: *weekend

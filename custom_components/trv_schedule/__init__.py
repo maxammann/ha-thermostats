@@ -1,0 +1,321 @@
+"""Prototype TRVZB native schedule integration for Home Assistant.
+
+No climate entity is created: Zigbee2MQTT already exposes one. This integration
+is the single writer for native weekly schedules and physical mode overrides.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+import json
+import logging
+from collections.abc import Callable
+from zoneinfo import ZoneInfo
+
+import voluptuous as vol
+
+from homeassistant.components import mqtt
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, EVENT_STATE_CHANGED, Platform
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.discovery import async_load_platform
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
+
+from .controller import RoomController
+from .schedule import DAYS, encode_day, parse_week, temperature_at
+from .valve import ValveLimits
+
+DOMAIN = "trv_schedule"
+_LOGGER = logging.getLogger(__name__)
+CONFIG_SCHEMA = vol.Schema({vol.Optional(DOMAIN): dict}, extra=vol.ALLOW_EXTRA)
+
+
+def _is_on(hass: HomeAssistant, entity_id: str | None) -> bool:
+    state = hass.states.get(entity_id) if entity_id else None
+    return state is not None and state.state == "on"
+
+
+class Room:
+    def __init__(self, raw: dict, manual_minutes: int, saved_until: str | None) -> None:
+        self.name = str(raw["name"])
+        self.friendly_name = str(raw["friendly_name"])
+        self.room_sensor = raw.get("room_sensor")
+        self.local_vacation = raw.get("local_vacation")
+        self.week = parse_week(raw["schedule"])
+        self.away_temperature = float(raw.get("away_temperature", 16))
+        if self.away_temperature * 2 != int(self.away_temperature * 2):
+            raise ValueError(f"{self.name}: away_temperature needs 0.5°C steps")
+        if not 4 <= self.away_temperature <= 35:
+            raise ValueError(f"{self.name}: away_temperature outside TRVZB range")
+        deadline = datetime.fromisoformat(saved_until) if saved_until else None
+        if deadline is not None and deadline.tzinfo is None:
+            raise ValueError("Stored manual deadline must be timezone aware")
+        self.controller = RoomController(
+            manual_minutes=manual_minutes,
+            away_temperature=self.away_temperature,
+            manual_until=deadline,
+        )
+        self.lock = asyncio.Lock()
+        self.last_sensor_value: float | None = None
+        self.sensor_was_local = False
+        self.smart_control_warned = False
+
+
+class Coordinator:
+    def __init__(self, hass: HomeAssistant, raw: dict) -> None:
+        self.hass = hass
+        self.dry_run = bool(raw.get("dry_run", True))
+        self.prefix = str(raw.get("mqtt_prefix", "zigbee2mqtt")).rstrip("/")
+        self.global_vacation = raw.get("global_vacation")
+        self.pause = raw.get("pause")
+        self.manual_minutes = int(raw.get("manual_minutes", 60))
+        if self.manual_minutes < 1:
+            raise ValueError("manual_minutes must be positive")
+        self.valve_limits = ValveLimits.from_config(raw.get("valve_limits"))
+        self.raw_rooms = raw["rooms"]
+        self.rooms: dict[str, Room] = {}
+        self._listeners: dict[str, set[Callable[[], None]]] = {}
+        self.store = Store(hass, 1, f"{DOMAIN}.manual_deadlines")
+        self._last_saved: dict[str, str] = {}
+        self._store_lock = asyncio.Lock()
+        self._unsubs: list = []
+        self.local_zone = ZoneInfo(hass.config.time_zone)
+
+    async def start(self) -> None:
+        if not await mqtt.async_wait_for_mqtt_client(self.hass):
+            raise RuntimeError("The HA MQTT integration is unavailable")
+        saved = await self.store.async_load() or {}
+        self._last_saved = dict(saved)
+        for raw in self.raw_rooms:
+            room = Room(raw, self.manual_minutes, saved.get(str(raw["name"])))
+            if room.name in self.rooms:
+                raise ValueError(f"Duplicate room name: {room.name}")
+            if any(other.friendly_name == room.friendly_name for other in self.rooms.values()):
+                raise ValueError(f"Duplicate Zigbee2MQTT friendly name: {room.friendly_name}")
+            self.rooms[room.name] = room
+
+        for room in self.rooms.values():
+            self._unsubs.append(
+                await mqtt.async_subscribe(
+                    self.hass,
+                    f"{self.prefix}/{room.friendly_name}",
+                    self._message_handler(room),
+                    qos=0,
+                )
+            )
+        self._unsubs.append(self.hass.bus.async_listen(EVENT_STATE_CHANGED, self._state_changed))
+        self._unsubs.append(
+            async_track_time_interval(self.hass, self._timer, timedelta(seconds=30))
+        )
+        self._unsubs.append(
+            async_track_time_interval(
+                self.hass, self._refresh_room_sensors, timedelta(minutes=30)
+            )
+        )
+        self._unsubs.append(
+            self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._stop)
+        )
+        for room in self.rooms.values():
+            await self._write_limits(room)
+            await self._write_schedule(room)
+            await self._mirror_sensor(room, force=True)
+            await self._publish(
+                room,
+                {"system_mode": "", "occupied_heating_setpoint": ""},
+                "initial state query",
+                suffix="get",
+            )
+        _LOGGER.info("TRV schedule prototype started (%s rooms, dry_run=%s)", len(self.rooms), self.dry_run)
+
+    def _message_handler(self, room: Room):
+        @callback
+        def received(message) -> None:
+            try:
+                payload = json.loads(message.payload)
+            except (TypeError, ValueError):
+                _LOGGER.warning("Ignoring invalid MQTT state for %s", room.name)
+                return
+            if not isinstance(payload, dict):
+                return
+            self.hass.async_create_task(self._handle_report(room, payload))
+
+        return received
+
+    async def _publish(
+        self, room: Room, payload: dict, reason: str, *, suffix: str = "set"
+    ) -> None:
+        topic = f"{self.prefix}/{room.friendly_name}/{suffix}"
+        if self.dry_run and suffix != "get":
+            _LOGGER.info("DRY RUN %s %s: %s (%s)", room.name, topic, payload, reason)
+            return
+        await mqtt.async_publish(
+            self.hass, topic, json.dumps(payload), qos=1, retain=False
+        )
+        _LOGGER.info("Sent %s: %s (%s)", room.name, payload, reason)
+
+    async def _write_limits(self, room: Room) -> None:
+        await self._publish(
+            room, self.valve_limits.mqtt_payload(), "global valve limits"
+        )
+
+    async def _write_schedule(self, room: Room) -> None:
+        # Z2M documents these fields as write-only; send every day at startup.
+        for day in DAYS:
+            await self._publish(
+                room,
+                {f"weekly_schedule_{day}": encode_day(room.week[day])},
+                "initial weekly schedule",
+            )
+
+    async def _reconcile(self, room: Room) -> None:
+        now = datetime.now(timezone.utc)
+        local_now = now.astimezone(self.local_zone)
+        before = room.controller.manual_until
+        room.controller.set_flags(
+            vacation=_is_on(self.hass, self.global_vacation)
+            or _is_on(self.hass, room.local_vacation),
+            paused=_is_on(self.hass, self.pause),
+            fallback_temperature=temperature_at(room.week, local_now),
+        )
+        for command in room.controller.reconcile(now):
+            await self._publish(room, command.payload, command.reason)
+        if before != room.controller.manual_until:
+            await self._save_deadlines()
+        self._notify(room)
+
+    async def _handle_report(self, room: Room, payload: dict) -> None:
+        async with room.lock:
+            if payload.get("smart_temperature_control") is True:
+                if not room.smart_control_warned:
+                    _LOGGER.warning(
+                        "%s has smart temperature control enabled; Zigbee2MQTT may ignore the valve opening limit",
+                        room.name,
+                    )
+                    room.smart_control_warned = True
+            elif payload.get("smart_temperature_control") is False:
+                room.smart_control_warned = False
+            before = room.controller.manual_until
+            room.controller.observe(payload, datetime.now(timezone.utc))
+            if before != room.controller.manual_until:
+                if room.controller.manual_until is not None:
+                    _LOGGER.info(
+                        "%s entered manual mode until %s",
+                        room.name,
+                        room.controller.manual_until.isoformat(),
+                    )
+                else:
+                    _LOGGER.info("%s returned to scheduled mode", room.name)
+                await self._save_deadlines()
+            await self._reconcile(room)
+
+    async def _save_deadlines(self) -> None:
+        if self.dry_run:
+            return
+        saved = {
+            room.name: room.controller.manual_until.isoformat()
+            for room in self.rooms.values()
+            if room.controller.manual_until is not None
+        }
+        async with self._store_lock:
+            if saved != self._last_saved:
+                await self.store.async_save(saved)
+                self._last_saved = saved
+
+    async def _mirror_sensor(self, room: Room, *, force: bool = False) -> None:
+        if not room.room_sensor:
+            return
+        state = self.hass.states.get(room.room_sensor)
+        try:
+            value = round(float(state.state), 1) if state else None
+            if value is not None and not 0 <= value <= 99.9:
+                value = None
+        except (TypeError, ValueError):
+            value = None
+        if value is None:
+            if not room.sensor_was_local:
+                await self._publish(
+                    room,
+                    {"temperature_sensor_select": "local_temperature"},
+                    "room sensor unavailable",
+                )
+                room.sensor_was_local = True
+            self._notify(room)
+            return
+        if force or room.sensor_was_local or room.last_sensor_value != value:
+            await self._publish(
+                room,
+                {
+                    "external_temperature_input": value,
+                    "temperature_sensor_select": "remote_temperature",
+                },
+                "room sensor update",
+            )
+            room.last_sensor_value = value
+            room.sensor_was_local = False
+            self._notify(room)
+
+    @callback
+    def subscribe(self, room_name: str, listener: Callable[[], None]) -> Callable[[], None]:
+        listeners = self._listeners.setdefault(room_name, set())
+        listeners.add(listener)
+        return lambda: listeners.discard(listener)
+
+    @callback
+    def _notify(self, room: Room) -> None:
+        for listener in self._listeners.get(room.name, ()):
+            listener()
+
+    @callback
+    def _state_changed(self, event) -> None:
+        entity_id = event.data.get("entity_id")
+        relevant = {self.global_vacation, self.pause}
+        for room in self.rooms.values():
+            if entity_id == room.room_sensor:
+                self.hass.async_create_task(self._mirror_sensor(room))
+            if entity_id == room.local_vacation or entity_id in relevant:
+                self.hass.async_create_task(self._locked_reconcile(room))
+
+    async def _locked_reconcile(self, room: Room) -> None:
+        async with room.lock:
+            await self._reconcile(room)
+
+    @callback
+    def _timer(self, now: datetime) -> None:
+        for room in self.rooms.values():
+            self.hass.async_create_task(self._locked_reconcile(room))
+
+    @callback
+    def _refresh_room_sensors(self, now: datetime) -> None:
+        # TRVZB falls back to local sensing after about two hours of silence.
+        for room in self.rooms.values():
+            self.hass.async_create_task(self._mirror_sensor(room, force=True))
+
+    @callback
+    def _stop(self, event) -> None:
+        self.stop()
+
+    def stop(self) -> None:
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        self._listeners.clear()
+
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    if DOMAIN not in config:
+        return True
+    coordinator = None
+    try:
+        coordinator = Coordinator(hass, config[DOMAIN])
+        await coordinator.start()
+    except (RuntimeError, ValueError, KeyError) as err:
+        if coordinator is not None:
+            coordinator.stop()
+        _LOGGER.error("Could not start TRV schedule prototype: %s", err)
+        return False
+    hass.data[DOMAIN] = coordinator
+    hass.async_create_task(
+        async_load_platform(hass, Platform.SENSOR, DOMAIN, config[DOMAIN], config)
+    )
+    return True

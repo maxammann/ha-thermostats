@@ -1,0 +1,123 @@
+"""Read-only explanation of each room's current control policy."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
+
+from . import DOMAIN
+from .schedule import temperature_at
+
+if TYPE_CHECKING:
+    from . import Coordinator, Room
+
+
+REASON_LABELS = {
+    "waiting": "Warte auf Ventil",
+    "schedule": "Zeitplan",
+    "manual": "Manuell",
+    "vacation": "Urlaub",
+    "paused": "Pausiert",
+}
+REASON_ICONS = {
+    "waiting": "mdi:help-circle-outline",
+    "schedule": "mdi:calendar-clock",
+    "manual": "mdi:hand-back-right",
+    "vacation": "mdi:beach",
+    "paused": "mdi:pause-circle",
+}
+
+
+async def async_setup_platform(
+    hass: HomeAssistant,
+    config: ConfigType,
+    async_add_entities: AddEntitiesCallback,
+    discovery_info: DiscoveryInfoType | None = None,
+) -> None:
+    """Load one reason sensor for every configured radiator."""
+    if discovery_info is None:
+        return
+    coordinator: Coordinator = hass.data[DOMAIN]
+    async_add_entities(
+        [ControlReasonSensor(coordinator, room) for room in coordinator.rooms.values()]
+    )
+
+
+class ControlReasonSensor(SensorEntity):
+    """Show why the controller selects Auto or Heat for a radiator."""
+
+    _attr_should_poll = False
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["Zeitplan", "Manuell", "Urlaub", "Pausiert", "Warte auf Ventil"]
+
+    def __init__(self, coordinator: Coordinator, room: Room) -> None:
+        self._coordinator = coordinator
+        self._room = room
+        self._attr_name = f"{room.name} Heizsteuerung"
+        self._attr_unique_id = f"{room.friendly_name}_control_reason"
+        self._snapshot = self._build_snapshot()
+
+    @property
+    def native_value(self) -> str:
+        return self._snapshot[0]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return self._snapshot[1]
+
+    @property
+    def icon(self) -> str:
+        return REASON_ICONS[self._snapshot[2]]
+
+    def _build_snapshot(self) -> tuple[str, dict[str, Any], str]:
+        now = datetime.now(timezone.utc)
+        reason = self._room.controller.status_reason(now)
+        local_now = now.astimezone(self._coordinator.local_zone)
+        global_vacation = self._is_on(self._coordinator.global_vacation)
+        local_vacation = self._is_on(self._room.local_vacation)
+        sources = []
+        if global_vacation:
+            sources.append("global")
+        if local_vacation:
+            sources.append("room")
+        attrs: dict[str, Any] = {
+            "valve_mode": self._room.controller.observed_mode,
+            "requested_mode": (
+                None if reason == "waiting" else "auto" if reason == "schedule" else "heat"
+            ),
+            "scheduled_temperature": temperature_at(self._room.week, local_now),
+            "preferred_temperature_source": (
+                self._room.room_sensor
+                if self._room.room_sensor and not self._room.sensor_was_local
+                else "local"
+            ),
+            "dry_run": self._coordinator.dry_run,
+        }
+        if sources:
+            attrs["vacation_source"] = ", ".join(sources)
+        if reason == "manual" and self._room.controller.manual_until is not None:
+            attrs["manual_until"] = self._room.controller.manual_until.isoformat()
+        return REASON_LABELS[reason], attrs, reason
+
+    def _is_on(self, entity_id: str | None) -> bool:
+        state = self._coordinator.hass.states.get(entity_id) if entity_id else None
+        return state is not None and state.state == "on"
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self._coordinator.subscribe(self._room.name, self._handle_update)
+        )
+        self._handle_update()
+
+    @callback
+    def _handle_update(self) -> None:
+        snapshot = self._build_snapshot()
+        if snapshot != self._snapshot:
+            self._snapshot = snapshot
+            self.async_write_ha_state()

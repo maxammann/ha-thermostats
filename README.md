@@ -1,0 +1,87 @@
+# TRV Schedule Controller
+
+A Home Assistant custom integration for SONOFF TRVZB radiator valves connected
+through Zigbee2MQTT. It stores a weekly schedule in each valve and uses the
+valve's physical Auto/Manual button for a one-hour manual override. This is a
+prototype: it has local unit tests but has not yet been tested on a live valve.
+It defaults to `dry_run: true`.
+
+<!-- ha-marketplace:exclude-start -->
+## Install the integration
+
+[![Open the integration in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=maxammann&repository=ha-thermostats&category=integration)
+
+On Home Assistant 2026.11 and later, add this repository as a custom integration
+in **Settings → Marketplace** and install it. On older versions, use HACS's
+custom repository flow. The repository must be public for either route. You
+can also copy `custom_components/trv_schedule` into your HA configuration
+directory manually.
+<!-- ha-marketplace:exclude-end -->
+
+## Configure
+
+Copy the `trv_schedule:` block in [the example](examples/configuration.yaml)
+into HA's `configuration.yaml`. Replace the Zigbee2MQTT friendly name, helper
+entity IDs, and optional room temperature sensor with your own values. Add
+all seven days for every room. A room without a separate thermometer can omit
+`room_sensor`; the TRV then uses its radiator sensor. Restart Home Assistant
+after changing the YAML or updating the integration. This integration has no
+UI config flow.
+
+Each day needs a transition at `00:00` and can have at most six transitions.
+Temperatures must be 4–35°C in 0.5°C steps. The valve changes its target at
+each transition; this integration does not predict warm-up time.
+
+Keep `dry_run: true` first. The integration logs each control command it would
+publish, without changing a valve. It sends a read-only state query to populate
+the status sensors. For a live one-room trial, temporarily configure only that
+room, disable its Better Thermostat entry and schedule automation, and remove
+it from any other automation that writes its mode or target. Then set
+`dry_run: false` and restart HA. Only one controller should write a TRV.
+
+## Behavior
+
+The valve runs its own weekly schedule in `auto`. A physical button press from
+`auto` to `heat` leaves the manual target alone for `manual_minutes` (60 by
+default). Pressing again to return to `auto` ends the override immediately.
+When the deadline passes, the integration returns the valve to `auto`.
+
+Global or room vacation toggles hold `away_temperature` in `heat`; either
+toggle activates Urlaub for that room. The pause toggle holds the current
+target in `heat`. For rooms with an external thermometer, the integration
+mirrors its temperature to the TRV every 30 minutes and when it changes. It
+falls back to the TRV's local sensor if the external sensor is unavailable.
+
+One read-only enum sensor per room explains the selected policy: `Zeitplan`,
+`Manuell`, `Urlaub`, `Pausiert`, or `Warte auf Ventil` until the first valve
+report. Its attributes include the reported and requested valve modes, the
+scheduled target, the preferred temperature source, and `manual_until` for
+an active override. `dry_run` distinguishes a preview from live control. The
+existing Zigbee2MQTT climate entity remains the thermostat shown in HA.
+
+The global `valve_limits` block sets a minimum opening when the TRV closes and
+a maximum opening when it heats. The example uses 0% and 100%, allowing full
+closure and full opening. For example, a future 10% minimum is sent as a
+`valve_closing_degree` of 90. The integration writes both limits at startup;
+the TRV still decides when to open or close. Zigbee2MQTT says its
+`smart_temperature_control` setting makes opening-degree control unavailable.
+
+## Limits
+
+The physical button has no separate Zigbee press event. The integration
+infers a press from an unsolicited mode transition, so another app writing
+`system_mode` directly is indistinguishable. It must be the only software
+writer of a valve once live. On restart, an unexpired manual deadline is
+restored. If a valve is already in `heat` with no saved deadline, the
+integration returns it to `auto` rather than guessing when a press happened.
+
+This controller uses the TRVZB's built-in temperature regulation. It does not
+reproduce Better Thermostat's AI calibration, direct valve algorithm, or all
+of its optional behaviors. Existing dashboards and heating-hour helpers that
+refer to Better Thermostat entities need to be updated during migration.
+
+## References
+
+- [SONOFF TRVZB user manual](https://support.sonoff.tech/trvzb-usermanual/)
+- [Zigbee2MQTT TRVZB controls](https://www.zigbee2mqtt.io/devices/TRVZB.html)
+- [Home Assistant Marketplace repository structure](https://contributors.home-assistant.io/marketplace/reference/repository-structure/)
