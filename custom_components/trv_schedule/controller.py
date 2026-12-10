@@ -105,8 +105,6 @@ class RoomController:
 
     def reconcile(self, now: datetime) -> list[Command]:
         """Return only commands needed to reach the current policy."""
-        if self.observed_mode is None:
-            return []
         if self.manual_until is not None and now >= self.manual_until:
             self.manual_until = None
         if self.pending_mode and now > self.pending_mode[1]:
@@ -114,7 +112,19 @@ class RoomController:
         if self.pending_target and now > self.pending_target[1]:
             self.pending_target = None
 
+        # A sleeping valve may not answer the initial state query. Still send
+        # the policy mode so an old Heat setting cannot persist indefinitely.
+        # Back off while its mode is unknown to avoid flooding Zigbee2MQTT.
         status = self.status_reason(now)
+        if status == "waiting":
+            if self.vacation:
+                status = "vacation"
+            elif self.paused:
+                status = "paused"
+            elif self.manual_until is not None:
+                status = "manual"
+            else:
+                status = "schedule"
         if status == "vacation":
             desired_mode, desired_target, reason = "heat", self.away_temperature, "vacation"
         elif status == "paused":
@@ -129,7 +139,8 @@ class RoomController:
             self.pending_mode and self.pending_mode[0] == desired_mode
         ):
             payload["system_mode"] = desired_mode
-            self.pending_mode = (desired_mode, now + timedelta(seconds=20))
+            retry_delay = timedelta(minutes=5) if self.observed_mode is None else timedelta(seconds=20)
+            self.pending_mode = (desired_mode, now + retry_delay)
         if desired_target is not None and (
             self.observed_target is None
             or abs(self.observed_target - desired_target) >= 0.26

@@ -100,6 +100,16 @@ class ControllerTests(unittest.TestCase):
         self.assertIsNone(room.manual_until)
         self.assertEqual(room.reconcile(T0)[0].payload, {"system_mode": "auto"})
 
+    def test_unknown_valve_receives_auto_with_bounded_retries(self):
+        room = RoomController()
+        self.assertEqual(room.status_reason(T0), "waiting")
+        self.assertEqual(room.reconcile(T0)[0].payload, {"system_mode": "auto"})
+        self.assertEqual(room.reconcile(T0 + timedelta(minutes=4)), [])
+        self.assertEqual(room.reconcile(T0 + timedelta(minutes=5, seconds=1))[0].payload,
+                         {"system_mode": "auto"})
+        room.observe({"system_mode": "auto"}, T0 + timedelta(minutes=5, seconds=2))
+        self.assertEqual(room.reconcile(T0 + timedelta(minutes=5, seconds=2)), [])
+
     def test_restored_manual_deadline_survives_restart(self):
         room = RoomController(manual_until=T0 + timedelta(minutes=30))
         room.observe({"system_mode": "heat", "occupied_heating_setpoint": 21}, T0)
