@@ -4,6 +4,7 @@ trv_schedule:
   dry_run: true
   mqtt_prefix: zigbee2mqtt
   manual_minutes: 60
+  smart_adaptive: false
   valve_limits:
     minimum_open_percent: 0
     maximum_open_percent: 100
@@ -12,6 +13,8 @@ trv_schedule:
   rooms:
     - name: Living Room
       friendly_name: living_room_trv
+      # Uncomment to trial Smart Adaptive Mode in just this room.
+      # smart_adaptive: true
       local_vacation: input_boolean.living_room_vacation
       room_sensor: sensor.living_room_temperature
       away_temperature: 16

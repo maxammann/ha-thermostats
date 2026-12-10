@@ -97,6 +97,8 @@ class ControlReasonSensor(SensorEntity):
                 else "local"
             ),
             "dry_run": self._coordinator.dry_run,
+            "smart_adaptive_requested": self._room.valve_settings.smart_adaptive,
+            "smart_adaptive_reported": self._room.observed_smart_adaptive,
         }
         if sources:
             attrs["vacation_source"] = ", ".join(sources)

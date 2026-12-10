@@ -1,7 +1,7 @@
 {
   "domain": "trv_schedule",
   "name": "TRV Schedule Controller",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "documentation": "https://github.com/maxammann/ha-thermostats#readme",
   "issue_tracker": "https://github.com/maxammann/ha-thermostats/issues",
   "dependencies": ["mqtt"],

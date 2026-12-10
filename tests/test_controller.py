@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components"
 
 from controller import RoomController  # noqa: E402
 from schedule import DAYS, encode_day, parse_day, parse_week, temperature_at  # noqa: E402
-from valve import ValveLimits  # noqa: E402
+from valve import ValveLimits, ValveSettings  # noqa: E402
 
 T0 = datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc)
 
@@ -134,6 +134,52 @@ class ValveLimitsTests(unittest.TestCase):
         ):
             with self.subTest(config=config), self.assertRaises(ValueError):
                 ValveLimits.from_config(config)
+
+
+class ValveSettingsTests(unittest.TestCase):
+    def test_default_disables_adaptive_before_applying_limits(self):
+        settings = ValveSettings.from_config({"valve_limits": {
+            "minimum_open_percent": 10,
+            "maximum_open_percent": 80,
+        }})
+        self.assertEqual(settings.mqtt_payloads(), (
+            {"smart_temperature_control": False},
+            {"valve_opening_degree": 80, "valve_closing_degree": 90},
+        ))
+
+    def test_adaptive_skips_manual_limits(self):
+        settings = ValveSettings.from_config({
+            "smart_adaptive": True,
+            "valve_limits": {"minimum_open_percent": 0, "maximum_open_percent": 100},
+        })
+        self.assertEqual(settings.mqtt_payloads(), (
+            {"smart_temperature_control": True},
+        ))
+
+    def test_room_can_override_global_adaptive_default(self):
+        global_config = {"smart_adaptive": False}
+        self.assertTrue(ValveSettings.from_config(
+            global_config, {"smart_adaptive": True}
+        ).smart_adaptive)
+        self.assertFalse(ValveSettings.from_config(
+            {"smart_adaptive": True}, {"smart_adaptive": False}
+        ).smart_adaptive)
+
+    def test_rejects_nondefault_limits_with_adaptive(self):
+        for limits in (
+            {"minimum_open_percent": 10},
+            {"maximum_open_percent": 80},
+        ):
+            with self.subTest(limits=limits), self.assertRaisesRegex(
+                ValueError, "cannot be combined"
+            ):
+                ValveSettings.from_config(
+                    {"valve_limits": limits}, {"smart_adaptive": True}
+                )
+
+    def test_rejects_nonboolean_adaptive_setting(self):
+        with self.assertRaisesRegex(ValueError, "must be true or false"):
+            ValveSettings.from_config({"smart_adaptive": "true"})
 
 
 if __name__ == "__main__":
