@@ -2,9 +2,10 @@
 
 A Home Assistant custom integration for SONOFF TRVZB radiator valves connected
 through Zigbee2MQTT. It stores a weekly schedule in each valve and uses the
-valve's physical Auto/Manual button for a one-hour manual override. This is a
-prototype: it has local unit tests but has not yet been tested on a live valve.
-It defaults to `dry_run: true`.
+valve's physical Auto/Manual button for a one-hour manual override. Weekly
+schedules, room vacation, and global pause have been verified with five live
+valves. The physical button override still needs a live button test. The
+integration defaults to `dry_run: true`.
 
 <!-- ha-marketplace:exclude-start -->
 ## Install the integration
@@ -53,6 +54,8 @@ the status sensors. For a live one-room trial, temporarily configure only that
 room, disable its Better Thermostat entry and schedule automation, and remove
 it from any other automation that writes its mode or target. Then set
 `dry_run: false` and restart HA. Only one controller should write a TRV.
+If a valve has not reported its mode, or reports an old weekly schedule, the
+integration retries with a five-minute backoff.
 
 ## Behavior
 
