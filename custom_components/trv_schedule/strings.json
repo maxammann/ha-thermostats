@@ -1,4 +1,16 @@
 {
+  "services": {
+    "resume": {
+      "name": "Resume a stopped room",
+      "description": "Restore normal control after checking the valve and its connection.",
+      "fields": {
+        "room": {
+          "name": "Room",
+          "description": "Exact room name from configuration.yaml."
+        }
+      }
+    }
+  },
   "config": {
     "abort": {
       "requires_yaml": "Add the rooms to configuration.yaml first; then use Configure to open the weekly planner."

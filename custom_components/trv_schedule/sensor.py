@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 REASON_LABELS = {
     "waiting": "Warte auf Ventil",
+    "stopped": "Schutzstopp",
     "schedule": "Zeitplan",
     "manual": "Manuell",
     "vacation": "Urlaub",
@@ -26,6 +27,7 @@ REASON_LABELS = {
 }
 REASON_ICONS = {
     "waiting": "mdi:help-circle-outline",
+    "stopped": "mdi:alert-octagon-outline",
     "schedule": "mdi:calendar-clock",
     "manual": "mdi:hand-back-right",
     "vacation": "mdi:beach",
@@ -53,7 +55,7 @@ class ControlReasonSensor(SensorEntity):
 
     _attr_should_poll = False
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = ["Zeitplan", "Manuell", "Urlaub", "Pausiert", "Warte auf Ventil"]
+    _attr_options = list(REASON_LABELS.values())
 
     def __init__(self, coordinator: Coordinator, room: Room) -> None:
         self._coordinator = coordinator
@@ -86,9 +88,11 @@ class ControlReasonSensor(SensorEntity):
         if local_vacation:
             sources.append("room")
         attrs: dict[str, Any] = {
-            "valve_mode": self._room.controller.observed_mode,
+            "valve_mode": (
+                self._room.controller.observed_mode if self._room.controller.mode_fresh(now) else None
+            ),
             "requested_mode": (
-                None if reason == "waiting" else "auto" if reason == "schedule" else "heat"
+                {"waiting": None, "stopped": "off", "schedule": "auto"}.get(reason, "heat")
             ),
             "scheduled_temperature": temperature_at(self._room.week, local_now),
             "preferred_temperature_source": (
@@ -98,6 +102,11 @@ class ControlReasonSensor(SensorEntity):
             ),
             "dry_run": self._coordinator.dry_run,
         }
+        if reason in ("waiting", "stopped"):
+            controller = self._room.controller
+            attrs["report_problem"] = controller.stop_reason or controller.report_problem(now)
+            if controller.last_mode_report:
+                attrs["last_mode_report"] = controller.last_mode_report.isoformat()
         if sources:
             attrs["vacation_source"] = ", ".join(sources)
         if reason == "manual" and self._room.controller.manual_until is not None:
