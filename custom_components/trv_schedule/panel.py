@@ -48,6 +48,7 @@ def ws_get_schedules(hass, connection, msg) -> None:
     {
         vol.Required("type"): f"{DOMAIN}/set_schedule",
         vol.Required("name"): str,
+        vol.Optional("revision"): str,
         vol.Optional("week"): dict,
         vol.Optional("preview"): bool,
     }
@@ -68,7 +69,7 @@ async def ws_set_schedule(hass, connection, msg) -> None:
             week = parse_week(msg["week"])
             connection.send_result(msg["id"], {"week": serialize_week(week)})
             return
-        await coordinator.set_schedule(name, msg.get("week"))
+        await coordinator.set_schedule(name, msg.get("week"), msg.get("revision"))
     except (ValueError, KeyError, TypeError, AttributeError) as err:
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
         return

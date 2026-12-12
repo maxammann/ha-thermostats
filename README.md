@@ -41,6 +41,9 @@ Planner edits are stored in Home Assistant's `.storage` and override only that
 room's YAML schedule on restart. **Reset to YAML** removes its override and
 immediately restores the YAML schedule on the valve. Keep the YAML schedule as
 a fallback. Changing non-schedule YAML settings still requires a restart.
+Each save or reset checks that the room still has the revision you opened.
+If another tab saved this room or HA restarted, your draft stays visible.
+Open the current plan in a fresh tab and reapply your changes there.
 The planner is available to Home Assistant administrators only. It also opens
 directly at `/trv-schedule` if the integration tile has not refreshed yet.
 

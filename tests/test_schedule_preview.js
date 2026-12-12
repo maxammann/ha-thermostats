@@ -16,7 +16,7 @@ function draft() {
   week.monday.push({at: "20:30", temperature: 20}, {at: "21:00", temperature: 16});
   const panel = Object.create(Panel.prototype);
   Object.assign(panel, {
-    rooms: [{name: "Room", week}], roomName: "Room", dirty: true,
+    rooms: [{name: "Room", week, revision: "original"}], roomName: "Room", dirty: true,
     selected: new Set(["monday:1"]), render() {},
   });
   return panel;
@@ -42,8 +42,29 @@ test("review adjusted times before sending the write", async () => {
   assert.match(panel.message, /Mo.*erneut speichern/);
   await panel.save(false);
   assert.equal(writes.length, 1);
+  assert.equal(writes[0].revision, "original");
   assert.equal(writes[0].week.monday[2].at, "21:30");
   assert.equal(panel.dirty, false);
+});
+
+test("stale saves and resets carry the original revision and preserve the draft", async () => {
+  for (const reset of [false, true]) {
+    const panel = draft();
+    const writes = [];
+    panel._hass = {async callWS(request) {
+      if (request.preview) return {week: request.week};
+      writes.push(request);
+      throw new Error("Veralteter Wochenplan");
+    }};
+    await panel.save(reset);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].revision, "original");
+    assert.equal("week" in writes[0], !reset);
+    assert.equal(panel.room.week.monday[2].at, "21:00");
+    assert.equal(panel.error, "Veralteter Wochenplan");
+    assert.equal(panel.dirty, true);
+    assert.equal(panel.busy, false);
+  }
 });
 
 test("a failed preview cannot reset or write a schedule", async () => {
