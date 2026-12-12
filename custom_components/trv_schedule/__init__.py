@@ -19,8 +19,10 @@ from homeassistant.components import mqtt
 from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, EVENT_STATE_CHANGED, Platform
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.discovery import async_load_platform
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 
 from .controller import RoomController
@@ -70,6 +72,12 @@ class Coordinator:
     def __init__(self, hass: HomeAssistant, raw: dict) -> None:
         self.hass = hass
         self.dry_run = bool(raw.get("dry_run", True))
+        self.off_on_report_loss = raw.get("off_on_report_loss", False)
+        if not isinstance(self.off_on_report_loss, bool):
+            raise ValueError("off_on_report_loss must be a boolean")
+        self.stop_store = Store(hass, 1, f"{DOMAIN}.report_loss_stops")
+        self._stops: dict[str, str] = {}
+        self._next_query: dict[str, datetime] = {}
         self.prefix = str(raw.get("mqtt_prefix", "zigbee2mqtt")).rstrip("/")
         self.global_vacation = raw.get("global_vacation")
         self.pause = raw.get("pause")
@@ -93,6 +101,11 @@ class Coordinator:
         if not await mqtt.async_wait_for_mqtt_client(self.hass):
             raise RuntimeError("The HA MQTT integration is unavailable")
         saved = await self.store.async_load() or {}
+        self._stops = await self.stop_store.async_load() or {}
+        if not self.off_on_report_loss and self._stops:
+            self._stops = {}
+            if not self.dry_run:
+                await self.stop_store.async_save({})
         stored_overrides = await self.schedule_store.async_load() or {}
         self._schedule_overrides = dict(stored_overrides) if isinstance(stored_overrides, dict) else {}
         cleaned_overrides = not isinstance(stored_overrides, dict)
@@ -108,6 +121,10 @@ class Coordinator:
                     cleaned_overrides = True
             if room.name in self.rooms:
                 raise ValueError(f"Duplicate room name: {room.name}")
+            room.controller.off_on_report_loss = self.off_on_report_loss
+            room.controller.stop_reason = self._stops.get(room.name)
+            if room.controller.stop_reason:
+                room.controller.manual_until = None
             if any(other.friendly_name == room.friendly_name for other in self.rooms.values()):
                 raise ValueError(f"Duplicate Zigbee2MQTT friendly name: {room.friendly_name}")
             self.rooms[room.name] = room
@@ -136,17 +153,24 @@ class Coordinator:
             self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._stop)
         )
         for room in self.rooms.values():
+            if room.controller.stop_reason:
+                await self._locked_reconcile(room)
             await self._write_limits(room)
             await self._write_schedule(room)
             room.next_schedule_retry = datetime.now(timezone.utc) + timedelta(minutes=5)
             await self._mirror_sensor(room, force=True)
-            await self._publish(
-                room,
-                {"system_mode": "", "occupied_heating_setpoint": ""},
-                "initial state query",
-                suffix="get",
-            )
+            if not room.controller.stop_reason:
+                await self._query(room, datetime.now(timezone.utc))
         _LOGGER.info("TRV schedule prototype started (%s rooms, dry_run=%s)", len(self.rooms), self.dry_run)
+
+    async def _query(self, room: Room, now: datetime) -> None:
+        if room.name in self._next_query and now < self._next_query[room.name]:
+            return
+        self._next_query[room.name] = now + timedelta(minutes=5)
+        await self._publish(
+            room, {"system_mode": "", "occupied_heating_setpoint": ""},
+            "valve state query", suffix="get",
+        )
 
     def _message_handler(self, room: Room):
         @callback
@@ -252,11 +276,51 @@ class Coordinator:
             paused=_is_on(self.hass, self.pause),
             fallback_temperature=temperature_at(room.week, local_now),
         )
-        for command in room.controller.reconcile(now):
-            await self._publish(room, command.payload, command.reason)
-        if before != room.controller.manual_until:
-            await self._save_deadlines()
+        commands = room.controller.reconcile(now)
         self._notify(room)
+        try:
+            if room.controller.stop_reason and room.name not in self._stops:
+                _LOGGER.warning(
+                    "%s: requesting Off after %s (dry_run=%s)",
+                    room.name, room.controller.stop_reason, self.dry_run,
+                )
+                await self._store_stop(room, room.controller.stop_reason)
+            if before != room.controller.manual_until:
+                await self._save_deadlines()
+        finally:
+            # A local disk failure must not block a protective Off request.
+            for command in commands:
+                await self._publish(room, command.payload, command.reason)
+        if room.controller.stop_reason or room.controller.report_problem(now):
+            await self._query(room, now)
+
+    async def _store_stop(self, room: Room, reason: str | None) -> None:
+        async with self._store_lock:
+            stops = dict(self._stops)
+            if reason:
+                stops[room.name] = reason
+            else:
+                stops.pop(room.name, None)
+            if not self.dry_run:
+                await self.stop_store.async_save(stops)
+            self._stops = stops
+
+    async def resume(self, call) -> None:
+        """Only an explicit operator decision may end a protective stop."""
+        room = self.rooms[call.data["room"]]
+        async with room.lock:
+            controller = room.controller
+            if not controller.stop_reason:
+                raise ServiceValidationError("This room has no report-loss stop.")
+            if (
+                controller.last_mode_report is None
+                or datetime.now(timezone.utc) - controller.last_mode_report >= timedelta(minutes=5)
+            ):
+                raise ServiceValidationError("Wait for a recent valve mode report before resuming.")
+            await self._store_stop(room, None)
+            controller.stop_reason = None
+            # Supersede any outstanding Off request, including a delayed one.
+            await self._reconcile(room)
 
     async def _handle_report(
         self, room: Room, payload: dict, received_at: datetime
@@ -397,6 +461,10 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         _LOGGER.error("Could not start TRV schedule prototype: %s", err)
         return False
     hass.data[DOMAIN] = coordinator
+    async_register_admin_service(
+        hass, DOMAIN, "resume", coordinator.resume,
+        schema=vol.Schema({vol.Required("room"): vol.In(list(coordinator.rooms))}),
+    )
     await async_register_panel(hass)
     hass.async_create_task(
         hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_IMPORT}, data={})

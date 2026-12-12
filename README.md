@@ -79,8 +79,8 @@ mirrors its temperature to the TRV every 30 minutes and when it changes. It
 falls back to the TRV's local sensor if the external sensor is unavailable.
 
 One read-only enum sensor per room explains the selected policy: `Zeitplan`,
-`Manuell`, `Urlaub`, `Pausiert`, or `Warte auf Ventil` until the first valve
-report. Its attributes include the reported and requested valve modes, the
+`Manuell`, `Urlaub`, `Pausiert`, `Warte auf Ventil` or `Schutzstopp`.
+Its attributes include the reported and requested valve modes, the
 scheduled target, the preferred temperature source, and `manual_until` for
 an active override. `dry_run` distinguishes a preview from live control. The
 existing Zigbee2MQTT climate entity remains the thermostat shown in HA.
@@ -91,6 +91,38 @@ closure and full opening. For example, a future 10% minimum is sent as a
 `valve_closing_degree` of 90. The integration writes both limits at startup;
 the TRV still decides when to open or close. Zigbee2MQTT says its
 `smart_temperature_control` setting makes opening-degree control unavailable.
+
+## Missing or contradictory valve reports
+
+The controller shows `Warte auf Ventil` when it lacks a current mode. It
+also checks for a mode or target command that remains unconfirmed for five
+minutes after a valve has reported. Temperature and battery messages alone
+cannot refresh the mode. After two hours of silence, even a previous Auto
+report expires. During a fault, retries and state queries are each limited
+to one per five minutes for an unchanged request.
+
+To request Off for the affected room when either check fails, set
+`off_on_report_loss: true` under `trv_schedule` in YAML. This is disabled by
+default. A valve that has never reported gets a two-hour startup grace period.
+Try dry run first and check typical report intervals. A quiet device or
+misconfigured reporting can trigger this option even when heating works.
+
+- `Schutzstopp` takes precedence over manual control, vacation and pause. It
+  records the reason and requests `off`. Check `valve_mode` separately. An
+  unknown value means HA has no current mode report.
+- The stop survives a live restart. After checking the radiator and connection,
+  run the admin action `trv_schedule.resume` with `room` set to the exact room
+  name. It requires a mode report within five minutes and restores the current
+  policy. Disabling the option and restarting live clears all stored stops.
+- HA cannot deliver Off over a broken link. [TRVZB Off retains frost
+  protection](https://www.zigbee2mqtt.io/devices/TRVZB.html). A mode report
+  cannot prove the valve has physically closed.
+
+[Zigbee2MQTT](https://www.zigbee2mqtt.io/guide/configuration/all-settings.html)
+can send cached attributes and optimistic replies. Enable its advanced
+`last_seen` option (ISO 8601 or epoch) for better replay detection. Otherwise
+the controller uses the arrival time of non-retained MQTT reports. Even a
+fresh device timestamp can accompany an older cached mode.
 
 ## Limits
 
