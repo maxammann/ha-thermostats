@@ -9,6 +9,13 @@ from typing import Mapping, Sequence
 DAYS = (
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"
 )
+MINIMUM_HEATING_MINUTES = 60
+DAY_MINUTES = 24 * 60
+WEEK_MINUTES = len(DAYS) * DAY_MINUTES
+
+
+class ScheduleCapacityError(ValueError):
+    """A minimum heating period needs more slots than the valve supports."""
 
 
 @dataclass(frozen=True)
@@ -45,11 +52,57 @@ def parse_day(rows: Sequence[Mapping[str, object]]) -> tuple[Transition, ...]:
     return tuple(result)
 
 
-def parse_week(raw: Mapping[str, Sequence[Mapping[str, object]]]) -> dict[str, tuple[Transition, ...]]:
-    """Require all seven days so the valve never runs a stale schedule."""
+def validate_week(raw: Mapping[str, Sequence[Mapping[str, object]]]) -> dict[str, tuple[Transition, ...]]:
+    """Validate the original seven days against the valve's wire format."""
     if set(raw) != set(DAYS):
         raise ValueError("A schedule must define exactly Monday through Sunday")
     return {day: parse_day(raw[day]) for day in DAYS}
+
+
+def parse_week(raw: Mapping[str, Sequence[Mapping[str, object]]]) -> dict[str, tuple[Transition, ...]]:
+    """Protect each scheduled increase for one hour on the cyclic weekly clock."""
+    week = validate_week(raw)
+    changes = {
+        index * DAY_MINUTES + row.minute: row.temperature
+        for index, day in enumerate(DAYS)
+        for row in week[day]
+    }
+    previous = week["sunday"][-1].temperature
+    rises = {}
+    for start, target in changes.items():
+        if target > previous:
+            rises[start] = target
+        previous = target
+
+    # A target can change only at a requested transition or an hour after a
+    # rise. Modulo arithmetic also covers a Sunday rise continuing on Monday.
+    expiries = {(start + MINIMUM_HEATING_MINUTES) % WEEK_MINUTES for start in rises}
+    result: dict[str, list[Transition]] = {day: [] for day in DAYS}
+    adjusted = set()
+    requested = changes[0]
+    for point in sorted(changes.keys() | expiries):
+        requested = changes.get(point, requested)
+        target = requested
+        for start, temperature in rises.items():
+            if (point - start) % WEEK_MINUTES < MINIMUM_HEATING_MINUTES:
+                target = max(target, temperature)
+        index, minute = divmod(point, DAY_MINUTES)
+        day = DAYS[index]
+        if target != requested:
+            adjusted.add(day)
+        rows = result[day]
+        if not rows or rows[-1].temperature != target:
+            rows.append(Transition(minute, target))
+
+    # Keep untouched days byte-for-byte compatible, even redundant YAML slots.
+    for day in adjusted:
+        if len(result[day]) > 6:
+            raise ScheduleCapacityError(
+                f"{day}: the one-hour heating minimum needs more than six "
+                "transitions. Remove a transition or move the late heating period earlier."
+            )
+        week[day] = tuple(result[day])
+    return week
 
 
 def encode_day(transitions: Sequence[Transition]) -> str:
@@ -74,7 +127,7 @@ def serialize_week(week: Mapping[str, Sequence[Transition]]) -> dict[str, list[d
 
 
 def temperature_at(week: Mapping[str, Sequence[Transition]], local_now: datetime) -> float:
-    """Find the active target; used only when pause needs a fallback target."""
+    """Find the active target for the status sensor and pause fallback."""
     day = DAYS[local_now.weekday()]
     minute = local_now.hour * 60 + local_now.minute
     return next(

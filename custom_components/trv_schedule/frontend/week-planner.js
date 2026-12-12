@@ -63,6 +63,7 @@ class TrvSchedulePanel extends HTMLElement {
   onChange(event) {
     const target = event.target;
     if (target.id === "room") {
+      if (this.busy) { target.value = this.roomName; return; }
       if (this.dirty && !window.confirm("Ungespeicherte Änderungen verwerfen?")) { this.render(); return; }
       this.roomName = target.value; this.selected.clear(); this.dirty = false; this.error = ""; this.message = "";
       this.render();
@@ -111,7 +112,22 @@ class TrvSchedulePanel extends HTMLElement {
     this.busy = true; this.error = ""; this.message = ""; this.render();
     try {
       const payload = {type: "trv_schedule/set_schedule", name: this.roomName};
-      if (!reset) payload.week = clone(this.room.week);
+      if (!reset) {
+        payload.week = clone(this.room.week);
+        const preview = await this.hass.callWS({...payload, preview: true});
+        const adjusted = DAYS.filter(day => {
+          const before = payload.week[day], after = preview.week[day];
+          return before.length !== after.length || before.some((row, i) =>
+            row.at !== after[i].at || row.temperature !== after[i].temperature);
+        });
+        if (adjusted.length) {
+          const labels = adjusted.map(day => LABELS[DAYS.indexOf(day)]).join(", ");
+          this.room.week = preview.week;
+          this.selected.clear();
+          this.message = `Heizzeiten auf mindestens eine Stunde verlängert (${labels}). Bitte prüfen und erneut speichern.`;
+          return;
+        }
+      }
       const data = await this.hass.callWS(payload);
       this.rooms = data.rooms; this.dirty = false;
       this.message = reset ? "YAML-Zeitplan wiederhergestellt" : this.dryRun ? "Zeitplan gespeichert · Ventilbefehle nur protokolliert" : "Zeitplan gespeichert und an das Ventil gesendet";
@@ -177,7 +193,7 @@ class TrvSchedulePanel extends HTMLElement {
           <p class="hint">Blöcke antippen, um mehrere auszuwählen. Die Uhrzeiten bleiben dabei erhalten.</p>
         </section>
         <div class="editgrid"><section class="card"><h2>Ausgewählte Blöcke</h2><p>${this.selected.size} ausgewählt · Zieltemperatur ändern</p><div class="fields"><div class="field"><label for="temperature">Temperatur</label><select id="temperature">${Array.from({length:63}, (_, index) => 4 + index * .5).map((value) => `<option value="${value}" ${value === this.temperature ? "selected" : ""}>${value.toFixed(1)} °C</option>`).join("")}</select></div></div><div class="actions"><button class="action" data-action="apply" ${this.selected.size ? "" : "disabled"}>Temperatur zuweisen</button><button class="action secondary" data-action="clear" ${this.selected.size ? "" : "disabled"}>Auswahl löschen</button></div></section>
-        <section class="card"><h2>Neuen Zeitraum setzen</h2><p>Für ausgewählte Tage, mit Rückkehr zum vorigen Plan am Ende</p><div class="daychecks">${DAYS.map((day, index) => `<label><input type="checkbox" data-day="${day}" ${this.days.has(day) ? "checked" : ""}>${LABELS[index]}</label>`).join("")}</div><div class="fields"><div class="field"><label for="start">Von</label>${selectTime("start", this.start)}</div><div class="field"><label for="end">Bis</label>${selectTime("end", this.end)}</div></div><button class="action secondary" data-action="add">Zeitraum hinzufügen</button></section></div>
+        <section class="card"><h2>Neuen Zeitraum setzen</h2><p>Nach einer Erhöhung gilt die höhere Zieltemperatur mindestens eine Stunde. Änderungen vor dem Speichern prüfen.</p><div class="daychecks">${DAYS.map((day, index) => `<label><input type="checkbox" data-day="${day}" ${this.days.has(day) ? "checked" : ""}>${LABELS[index]}</label>`).join("")}</div><div class="fields"><div class="field"><label for="start">Von</label>${selectTime("start", this.start)}</div><div class="field"><label for="end">Bis</label>${selectTime("end", this.end)}</div></div><button class="action secondary" data-action="add">Zeitraum hinzufügen</button></section></div>
         <section class="card footer"><div><div class="notice ${this.error ? "error" : "success"}" role="status">${esc(this.error || this.message || (this.dirty ? "Noch nicht gespeichert" : ""))}</div><p>Maximal 6 Schaltpunkte pro Tag · 4–35 °C · 0,5 °C Schritte</p></div><div class="actions"><button class="action secondary" data-action="reset" ${this.busy ? "disabled" : ""}>Auf YAML zurücksetzen</button><button class="action" data-action="save" ${this.busy || !this.dirty ? "disabled" : ""}>Zeitplan speichern</button></div></section>` : `<section class="card">${esc(this.error || (this.busy ? "Zeitpläne werden geladen …" : "Keine Räume konfiguriert"))}</section>`}
       </main>`;
   }

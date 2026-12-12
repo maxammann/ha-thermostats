@@ -24,7 +24,10 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
 from .controller import RoomController
-from .schedule import DAYS, encode_day, matches_reported_day, parse_week, serialize_week, temperature_at
+from .schedule import (
+    DAYS, ScheduleCapacityError, encode_day, matches_reported_day, parse_week,
+    serialize_week, temperature_at, validate_week,
+)
 from .valve import ValveLimits
 from .panel import async_register as async_register_panel
 
@@ -38,13 +41,22 @@ def _is_on(hass: HomeAssistant, entity_id: str | None) -> bool:
     return state is not None and state.state == "on"
 
 
+def _startup_week(name: str, raw: dict) -> dict:
+    """Keep a previously valid room usable if a midnight extension cannot fit."""
+    try:
+        return parse_week(raw)
+    except ScheduleCapacityError as err:
+        _LOGGER.error("%s: keeping original schedule without minimum duration: %s", name, err)
+        return validate_week(raw)
+
+
 class Room:
     def __init__(self, raw: dict, manual_minutes: int, saved_until: str | None) -> None:
         self.name = str(raw["name"])
         self.friendly_name = str(raw["friendly_name"])
         self.room_sensor = raw.get("room_sensor")
         self.local_vacation = raw.get("local_vacation")
-        self.week = parse_week(raw["schedule"])
+        self.week = _startup_week(self.name, raw["schedule"])
         self.away_temperature = float(raw.get("away_temperature", 16))
         if self.away_temperature * 2 != int(self.away_temperature * 2):
             raise ValueError(f"{self.name}: away_temperature needs 0.5°C steps")
@@ -101,7 +113,7 @@ class Coordinator:
             room = Room(raw, self.manual_minutes, saved.get(str(raw["name"])))
             if room.name in self._schedule_overrides:
                 try:
-                    room.week = parse_week(self._schedule_overrides[room.name])
+                    room.week = _startup_week(room.name, self._schedule_overrides[room.name])
                 except (ValueError, KeyError, TypeError, AttributeError) as err:
                     _LOGGER.warning("Ignoring invalid saved schedule for %s: %s", room.name, err)
                     self._schedule_overrides.pop(room.name)

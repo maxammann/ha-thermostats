@@ -10,6 +10,8 @@ from homeassistant.components import panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant, callback
 
+from .schedule import parse_week, serialize_week
+
 DOMAIN = "trv_schedule"
 PANEL_PATH = "trv-schedule"
 
@@ -47,6 +49,7 @@ def ws_get_schedules(hass, connection, msg) -> None:
         vol.Required("type"): f"{DOMAIN}/set_schedule",
         vol.Required("name"): str,
         vol.Optional("week"): dict,
+        vol.Optional("preview"): bool,
     }
 )
 @websocket_api.require_admin
@@ -61,6 +64,10 @@ async def ws_set_schedule(hass, connection, msg) -> None:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Unknown room")
         return
     try:
+        if msg.get("preview"):
+            week = parse_week(msg["week"])
+            connection.send_result(msg["id"], {"week": serialize_week(week)})
+            return
         await coordinator.set_schedule(name, msg.get("week"))
     except (ValueError, KeyError, TypeError, AttributeError) as err:
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
