@@ -36,11 +36,6 @@ _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = vol.Schema({vol.Optional(DOMAIN): dict}, extra=vol.ALLOW_EXTRA)
 
 
-def _is_on(hass: HomeAssistant, entity_id: str | None) -> bool:
-    state = hass.states.get(entity_id) if entity_id else None
-    return state is not None and state.state == "on"
-
-
 def _external_celsius(state, max_age: timedelta) -> float | None:
     """Translate the HA sensor's displayed unit to the TRVZB's Celsius input."""
     if state is None:
@@ -61,6 +56,11 @@ def _external_celsius(state, max_age: timedelta) -> float | None:
     elif unit not in (None, "°C"):
         return None
     return round(value, 1) if 0 <= value <= 99.9 else None
+
+
+def _is_on(hass: HomeAssistant, entity_id: str | None) -> bool:
+    state = hass.states.get(entity_id) if entity_id else None
+    return state is not None and state.state == "on"
 
 
 class Room:
