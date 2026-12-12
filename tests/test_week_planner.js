@@ -45,3 +45,17 @@ const narrow = {min: 494, max: 494};
 assert.equal(dragMinute(494, 200, 720, narrow), 494);
 assert.equal(dragMinute(494, -200, 720, narrow), 494);
 console.log("week planner resize tests passed");
+
+const {controllerUpdate, versionLabel} = context;
+const repo = "https://github.com/maxammann/ha-thermostats";
+const states = {
+  "update.other": {attributes: {release_url: repo + "-fork"}},
+  "update.custom_name": {attributes: {release_url: repo, installed_version: "abc1234", latest_version: "def1234"}},
+};
+const entity = controllerUpdate(states);
+assert.equal(entity, "update.custom_name");
+assert.match(versionLabel(states[entity].attributes.installed_version), /commit\/abc1234"/);
+assert.equal(controllerUpdate({}, entity), undefined);
+assert.equal(versionLabel(null, "1234abcd56"), "UI <code>1234abcd56</code>");
+assert.equal(versionLabel("v1.0", "1234abcd56"), "Installiert <code>v1.0</code>");
+console.log("week planner revision tests passed");

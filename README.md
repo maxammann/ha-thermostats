@@ -49,6 +49,13 @@ a fallback. Changing non-schedule YAML settings still requires a restart.
 The planner is available to Home Assistant administrators only. It also opens
 directly at `/trv-schedule` if the integration tile has not refreshed yet.
 
+The **Installiert** badge shows the installed version from Home Assistant's
+update entity. Commit hashes link to GitHub. If the installed version changes
+while the page is open, reload after restarting Home Assistant. For manual
+installations without an update entity, **UI** shows the first ten characters
+of the planner JavaScript's SHA-256 digest. The same digest versions the
+module URL so a changed planner loads under a new cache key.
+
 Each day needs a transition at `00:00` and can have at most six transitions.
 Temperatures must be 4–35°C in 0.5°C steps. The valve changes its target at
 each transition; this integration does not predict warm-up time.
