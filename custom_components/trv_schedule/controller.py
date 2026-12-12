@@ -61,21 +61,19 @@ class RoomController:
         raw_mode = report.get("system_mode")
         if raw_mode in ("auto", "heat", "off"):
             mode = str(raw_mode)
-            own_echo = bool(
-                self.pending_mode
-                and self.pending_mode[0] == mode
-                and now <= self.pending_mode[1]
-            )
-            if self.pending_mode and (own_echo or now > self.pending_mode[1]):
-                self.pending_mode = None
-            previous = self.observed_mode
-            if previous is not None and previous != mode and not own_echo:
-                if previous == "auto" and mode == "heat" and not (self.vacation or self.paused):
-                    self.manual_until = now + self.manual_duration
-                elif previous == "heat" and mode == "auto":
-                    self.manual_until = None
-            if previous is None and mode == "auto":
+            # A late Heat report can be the result of a cancelled pause or
+            # vacation. Wait for the corrective Auto acknowledgement before
+            # interpreting another Auto -> Heat as a button press.
+            if mode != "heat":
                 self.manual_until = None
+            elif (
+                self.observed_mode == "auto"
+                and self.pending_mode is None
+                and not (self.vacation or self.paused)
+            ):
+                self.manual_until = now + self.manual_duration
+            if self.pending_mode and self.pending_mode[0] == mode:
+                self.pending_mode = None
             self.observed_mode = mode
 
         raw_target = report.get("occupied_heating_setpoint")
@@ -107,8 +105,6 @@ class RoomController:
         """Return only commands needed to reach the current policy."""
         if self.manual_until is not None and now >= self.manual_until:
             self.manual_until = None
-        if self.pending_mode and now > self.pending_mode[1]:
-            self.pending_mode = None
         if self.pending_target and now > self.pending_target[1]:
             self.pending_target = None
 
@@ -130,14 +126,23 @@ class RoomController:
         elif status == "paused":
             desired_mode, desired_target, reason = "heat", self.pause_temperature, "paused"
         elif status == "manual":
-            desired_mode, desired_target, reason = "heat", None, "manual override"
+            # The physical button already selected Heat. A saved deadline
+            # alone cannot tell us whether the user switched back while HA
+            # was down. Leave the valve alone until it reports or time runs out.
+            return []
         else:
             desired_mode, desired_target, reason = "auto", None, "weekly schedule"
 
         payload: dict[str, Any] = {}
-        if desired_mode != self.observed_mode and not (
-            self.pending_mode and self.pending_mode[0] == desired_mode
-        ):
+        # A retry deadline allows another send, but does not prove that the
+        # previous command failed. Supersede an outstanding command even if
+        # the last observed mode still matches the new policy.
+        if self.pending_mode:
+            pending, retry_at = self.pending_mode
+            send_mode = pending != desired_mode or now >= retry_at
+        else:
+            send_mode = desired_mode != self.observed_mode
+        if send_mode:
             payload["system_mode"] = desired_mode
             retry_delay = timedelta(minutes=5) if self.observed_mode is None else timedelta(seconds=20)
             self.pending_mode = (desired_mode, now + retry_delay)

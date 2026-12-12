@@ -1,0 +1,85 @@
+"""Exercise the actual MQTT callback, storage and timer without a running HA."""
+
+from datetime import datetime, timedelta, timezone
+import importlib.util
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+
+def load_integration():
+    """Stub only the HA imports needed to load the coordinator in isolation."""
+    path = Path(__file__).parents[1] / "custom_components/trv_schedule/__init__.py"
+    spec = importlib.util.spec_from_file_location("trv_for_test", path)
+    integration = importlib.util.module_from_spec(spec)
+    modules = {
+        name: Mock() for name in (
+            "voluptuous", "homeassistant.components", "homeassistant.config_entries",
+            "homeassistant.const", "homeassistant.core", "homeassistant.helpers.discovery",
+            "homeassistant.helpers.event", "homeassistant.helpers.storage", "trv_for_test.panel",
+        )
+    }
+    modules["homeassistant.core"].callback = lambda function: function
+    modules[spec.name] = integration
+    with patch.dict(sys.modules, modules):
+        spec.loader.exec_module(integration)
+    return integration
+
+
+class ManualOverrideMQTTTests(unittest.IsolatedAsyncioTestCase):
+    async def test_report_queue_restart_and_timer(self):
+        trv = load_integration()
+        start = datetime(2026, 12, 8, 8, tzinfo=timezone.utc)
+        deadline = start + timedelta(hours=1)
+        tasks = []
+        hass = SimpleNamespace(
+            config=SimpleNamespace(time_zone="UTC"), async_create_task=tasks.append
+        )
+        raw = {
+            "name": "Office", "friendly_name": "Office",
+            "schedule": {day: [{"at": "00:00", "temperature": 16}] for day in trv.DAYS},
+        }
+        coordinator = trv.Coordinator(hass, {"dry_run": False, "rooms": [raw]})
+        coordinator.store = AsyncMock()
+        coordinator._publish = AsyncMock()
+
+        def start_room(saved_until=None):
+            room = trv.Room(raw, coordinator.manual_minutes, saved_until)
+            coordinator.rooms[room.name] = room
+            return room, coordinator._message_handler(room)
+
+        room, receive = start_room()
+        auto = SimpleNamespace(payload='{"system_mode":"auto"}', retain=False)
+        heat = SimpleNamespace(payload='{"system_mode":"heat"}', retain=False)
+        with patch.object(trv, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = start
+            receive(auto)
+            await tasks.pop()
+            receive(SimpleNamespace(payload=heat.payload, retain=True))
+            self.assertFalse(tasks)
+            receive(heat)
+            # Even if the task runs late, the hour begins at receipt.
+            clock.now.return_value = start + timedelta(minutes=5)
+            await tasks.pop()
+            saved = coordinator.store.async_save.await_args.args[0]
+            self.assertEqual(saved, {"Office": deadline.isoformat()})
+
+            room, receive = start_room(saved["Office"])
+            receive(SimpleNamespace(payload=auto.payload, retain=True))
+            self.assertFalse(tasks)
+            coordinator._timer(clock.now.return_value)
+            await tasks.pop()
+            receive(heat)
+            await tasks.pop()
+            self.assertEqual(room.controller.manual_until, deadline)
+            coordinator._publish.assert_not_awaited()
+
+            clock.now.return_value = deadline
+            coordinator._timer(deadline)
+            await tasks.pop()
+            coordinator._publish.assert_awaited_once_with(
+                room, {"system_mode": "auto"}, "weekly schedule"
+            )
+            coordinator.store.async_save.assert_awaited_with({})

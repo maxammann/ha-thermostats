@@ -151,6 +151,11 @@ class Coordinator:
     def _message_handler(self, room: Room):
         @callback
         def received(message) -> None:
+            # A broker replay is no evidence of a new button press or of an
+            # override ending. Startup requests the current mode explicitly.
+            if message.retain:
+                return
+            received_at = datetime.now(timezone.utc)
             try:
                 payload = json.loads(message.payload)
             except (TypeError, ValueError):
@@ -158,7 +163,7 @@ class Coordinator:
                 return
             if not isinstance(payload, dict):
                 return
-            self.hass.async_create_task(self._handle_report(room, payload))
+            self.hass.async_create_task(self._handle_report(room, payload, received_at))
 
         return received
 
@@ -253,7 +258,9 @@ class Coordinator:
             await self._save_deadlines()
         self._notify(room)
 
-    async def _handle_report(self, room: Room, payload: dict) -> None:
+    async def _handle_report(
+        self, room: Room, payload: dict, received_at: datetime
+    ) -> None:
         async with room.lock:
             if payload.get("smart_temperature_control") is True:
                 if not room.smart_control_warned:
@@ -265,7 +272,7 @@ class Coordinator:
             elif payload.get("smart_temperature_control") is False:
                 room.smart_control_warned = False
             before = room.controller.manual_until
-            room.controller.observe(payload, datetime.now(timezone.utc))
+            room.controller.observe(payload, received_at)
             for day in DAYS:
                 reported = payload.get(f"weekly_schedule_{day}")
                 if isinstance(reported, str):

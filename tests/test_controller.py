@@ -75,6 +75,63 @@ class ControllerTests(unittest.TestCase):
         self.assertIsNone(room.manual_until)
         self.assertEqual(room.reconcile(T0 + timedelta(minutes=3)), [])
 
+    def test_partial_and_repeated_reports_do_not_extend_the_hour(self):
+        room = RoomController()
+        room.observe({"system_mode": "auto"}, T0)
+        room.observe({"system_mode": "heat"}, T0)
+        room.observe({"occupied_heating_setpoint": 23}, T0 + timedelta(minutes=30))
+        room.observe({"system_mode": "heat"}, T0 + timedelta(minutes=59))
+        self.assertEqual(room.manual_until, T0 + timedelta(hours=1))
+        self.assertEqual(room.reconcile(T0 + timedelta(minutes=59, seconds=59)), [])
+        self.assertEqual(room.reconcile(T0 + timedelta(hours=1))[0].payload,
+                         {"system_mode": "auto"})
+        self.assertIsNone(room.manual_until)
+        # A missed Auto command must be retried without another button press.
+        self.assertEqual(room.reconcile(T0 + timedelta(hours=1, seconds=10)), [])
+        self.assertEqual(room.reconcile(T0 + timedelta(hours=1, seconds=30))[0].payload,
+                         {"system_mode": "auto"})
+
+    def test_off_during_manual_does_not_force_heat_again(self):
+        room = RoomController()
+        room.observe({"system_mode": "auto"}, T0)
+        room.observe({"system_mode": "heat"}, T0)
+        room.observe({"system_mode": "off"}, T0 + timedelta(minutes=1))
+        self.assertIsNone(room.manual_until)
+        self.assertEqual(room.reconcile(T0 + timedelta(minutes=1))[0].payload,
+                         {"system_mode": "auto"})
+
+    def test_no_blind_heat_on_restart_before_first_mode_report(self):
+        deadline = T0 + timedelta(minutes=30)
+        room = RoomController(manual_until=deadline)
+        room.observe({"occupied_heating_setpoint": 16}, T0)
+        self.assertEqual(room.reconcile(T0), [])
+        self.assertEqual(room.manual_until, deadline)
+        room.observe({"system_mode": "auto"}, T0 + timedelta(minutes=1))
+        self.assertIsNone(room.manual_until)
+        self.assertEqual(room.reconcile(T0 + timedelta(minutes=1)), [])
+
+        silent = RoomController(manual_until=deadline)
+        self.assertEqual(silent.reconcile(deadline)[0].payload, {"system_mode": "auto"})
+
+    def test_cancelled_hold_and_delayed_echo_do_not_start_a_manual_hour(self):
+        for vacation in (True, False):
+            with self.subTest(vacation=vacation):
+                room = RoomController()
+                room.observe({"system_mode": "auto", "occupied_heating_setpoint": 20}, T0)
+                room.set_flags(vacation=vacation, paused=not vacation, fallback_temperature=20)
+                self.assertEqual(room.reconcile(T0)[0].payload["system_mode"], "heat")
+                room.set_flags(vacation=False, paused=False, fallback_temperature=20)
+                self.assertEqual(room.reconcile(T0 + timedelta(seconds=5))[0].payload,
+                                 {"system_mode": "auto"})
+                late = T0 + timedelta(seconds=30)
+                room.observe({"system_mode": "heat"}, late)
+                self.assertIsNone(room.manual_until)
+                self.assertEqual(room.reconcile(late)[0].payload, {"system_mode": "auto"})
+                room.observe({"system_mode": "auto"}, late + timedelta(seconds=1))
+                press = late + timedelta(seconds=2)
+                room.observe({"system_mode": "heat"}, press)
+                self.assertEqual(room.manual_until, press + timedelta(hours=1))
+
     def test_own_vacation_command_is_not_a_button_press(self):
         room = RoomController()
         room.observe({"system_mode": "auto", "occupied_heating_setpoint": 20}, T0)
