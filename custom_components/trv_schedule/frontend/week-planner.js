@@ -5,6 +5,28 @@ const minute = (at) => Number(at.slice(0, 2)) * 60 + Number(at.slice(3, 5));
 const time = (value) => `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const STEP = 15;
+const REPO = "https://github.com/maxammann/ha-thermostats";
+
+function controllerUpdate(states, knownId) {
+  const matches = (entity) => {
+    const url = entity?.attributes?.release_url;
+    return typeof url === "string" && (url === REPO || url.startsWith(REPO + "/"));
+  };
+  // Match by repository even if the administrator renamed the update entity.
+  if (knownId && matches(states[knownId])) return knownId;
+  return Object.keys(states).find(id => id.startsWith("update.") && matches(states[id]));
+}
+
+function versionLabel(installed, plannerHash) {
+  if (installed) {
+    const hash = /^[a-f0-9]{7,40}$/i.test(installed);
+    const version = hash ? installed.slice(0, 10) : installed;
+    return hash
+      ? `<a href="${REPO}/commit/${installed}" target="_blank" rel="noopener noreferrer">Installiert <code>${version}</code></a>`
+      : `Installiert <code>${esc(version)}</code>`;
+  }
+  return plannerHash ? `UI <code>${esc(plannerHash)}</code>` : "";
+}
 
 // Each interior boundary is shared by the blocks on either side. Midnight
 // stays fixed, and even minute-precise YAML blocks must remain reachable.
@@ -68,9 +90,32 @@ class TrvSchedulePanel extends HTMLElement {
 
   set hass(value) {
     this._hass = value;
+    this.updateVersion();
     if (value && !this.loaded && !this.busy) this.load();
   }
   get hass() { return this._hass; }
+  set panel(value) {
+    this.plannerHash = value?.config?.planner_hash;
+    this.updateVersion();
+  }
+
+  updateVersion() {
+    const states = this.hass?.states || {};
+    this.updateId = controllerUpdate(states, this.updateId);
+    const entity = states[this.updateId];
+    const installed = entity && !["unknown", "unavailable"].includes(entity.state)
+      ? entity.attributes.installed_version : null;
+    if (installed) this.firstVersion ??= installed;
+    const badge = this.shadowRoot.querySelector("#version");
+    if (!badge) return;
+    const label = versionLabel(installed, this.plannerHash);
+    const changed = installed && this.firstVersion !== installed;
+    const html = label + (changed ? " · Seite neu laden" : "");
+    // State updates arrive during edits and drags. Only touch the badge.
+    if (badge.innerHTML !== html) badge.innerHTML = html;
+    badge.hidden = !label;
+    badge.title = this.plannerHash ? `Wochenplan UI · SHA-256 ${this.plannerHash}` : "";
+  }
   connectedCallback() { this.render(); if (this.hass && !this.loaded && !this.busy) this.load(); }
   disconnectedCallback() { this.drag = null; }
   get room() { return this.rooms.find((room) => room.name === this.roomName); }
@@ -255,6 +300,11 @@ class TrvSchedulePanel extends HTMLElement {
         #room { min-width:190px; font-size:15px; font-weight:650; }
         .badge { display:inline-flex; border-radius:999px; padding:5px 10px; background:color-mix(in srgb,var(--primary-color,#1479ad) 12%,transparent); color:var(--primary-color,#1479ad); font-size:11px; font-weight:700; }
         .badges { display:flex; gap:6px; flex-wrap:wrap; }
+        #version { gap:5px; font-variant-numeric:tabular-nums; }
+        #version[hidden] { display:none; }
+        #version a { color:inherit; text-decoration:none; }
+        #version a:hover { text-decoration:underline; }
+        #version code { font-size:12px; }
         .scale,.dayrow { display:grid; grid-template-columns:42px minmax(0,1fr); align-items:center; gap:10px; }
         .scale { color:var(--secondary-text-color,#66717c); font-size:10px; margin:4px 0 8px; }
         .hours { display:flex; justify-content:space-between; }
@@ -286,7 +336,7 @@ class TrvSchedulePanel extends HTMLElement {
         @media(max-width:700px) { .editgrid { grid-template-columns:1fr; } .card { padding:14px; } .slot { font-size:10px; padding:1px; } .scale,.dayrow { grid-template-columns:24px minmax(0,1fr); gap:5px; } header { flex-wrap:wrap; gap:8px; } }
       </style>
       <main>
-        <header><div class="title"><button type="button" class="menu" data-action="menu" aria-label="Seitenleiste umschalten">☰</button><div><div class="eyebrow">TRV Schedule Controller</div><h1>Wochenplan</h1><p>Temperaturen direkt im Ventil planen</p></div></div><div class="badges">${this.dryRun ? '<span class="badge">Vorschau · dry run</span>' : ''}<span class="badge">Mo–So</span></div></header>
+        <header><div class="title"><button type="button" class="menu" data-action="menu" aria-label="Seitenleiste umschalten">☰</button><div><div class="eyebrow">TRV Schedule Controller</div><h1>Wochenplan</h1><p>Temperaturen direkt im Ventil planen</p></div></div><div class="badges">${this.dryRun ? '<span class="badge">Vorschau · dry run</span>' : ''}<span class="badge" id="version" hidden></span></div></header>
         ${room ? `<section class="card">
           <div class="toolbar"><div><label for="room">Raum</label><br><select id="room">${this.rooms.map((item) => `<option value="${esc(item.name)}" ${item.name === this.roomName ? "selected" : ""}>${esc(item.label)}</option>`).join("")}</select></div><span class="badge">${room.source === "yaml" ? "Aus YAML" : "Im Editor gespeichert"}</span></div>
           <div class="scale"><span></span><div class="hours"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div></div>
@@ -308,6 +358,9 @@ class TrvSchedulePanel extends HTMLElement {
         <section class="card"><h2>Neuen Zeitraum setzen</h2><p>Für ausgewählte Tage, mit Rückkehr zum vorigen Plan am Ende</p><div class="daychecks">${DAYS.map((day, index) => `<label><input type="checkbox" data-day="${day}" ${this.days.has(day) ? "checked" : ""}>${LABELS[index]}</label>`).join("")}</div><div class="fields"><div class="field"><label for="start">Von</label>${selectTime("start", this.start)}</div><div class="field"><label for="end">Bis</label>${selectTime("end", this.end)}</div></div><button class="action secondary" data-action="add">Zeitraum hinzufügen</button></section></div>
         <section class="card footer"><div><div class="notice ${this.error ? "error" : "success"}" role="status">${esc(this.error || this.message || (this.dirty ? "Noch nicht gespeichert" : ""))}</div><p>Maximal 6 Schaltpunkte pro Tag · 4–35 °C · 0,5 °C Schritte</p></div><div class="actions"><button class="action secondary" data-action="reset" ${this.busy ? "disabled" : ""}>Auf YAML zurücksetzen</button><button class="action" data-action="save" ${this.busy || !this.dirty ? "disabled" : ""}>Zeitplan speichern</button></div></section>` : `<section class="card">${esc(this.error || (this.busy ? "Zeitpläne werden geladen …" : "Keine Räume konfiguriert"))}</section>`}
       </main>`;
+    this.updateVersion();
   }
 }
-customElements.define("trv-schedule-panel", TrvSchedulePanel);
+if (!customElements.get?.("trv-schedule-panel")) {
+  customElements.define("trv-schedule-panel", TrvSchedulePanel);
+}

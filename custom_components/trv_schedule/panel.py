@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 from pathlib import Path
 
 import voluptuous as vol
@@ -16,6 +17,9 @@ PANEL_PATH = "trv-schedule"
 
 async def async_register(hass: HomeAssistant) -> None:
     frontend = Path(__file__).parent / "frontend"
+    # A new URL keeps Chrome from reusing an older module after an upgrade.
+    script = await hass.async_add_executor_job((frontend / "week-planner.js").read_bytes)
+    planner_hash = sha256(script).hexdigest()[:10]
     await hass.http.async_register_static_paths(
         [StaticPathConfig(f"/{DOMAIN}/frontend", str(frontend), False)]
     )
@@ -25,7 +29,8 @@ async def async_register(hass: HomeAssistant) -> None:
         frontend_url_path=PANEL_PATH,
         sidebar_title="Wochenplan",
         sidebar_icon="mdi:calendar-clock",
-        module_url=f"/{DOMAIN}/frontend/week-planner.js",
+        module_url=f"/{DOMAIN}/frontend/week-planner.js?v={planner_hash}",
+        config={"planner_hash": planner_hash},
         require_admin=True,
         config_panel_domain=DOMAIN,
     )
