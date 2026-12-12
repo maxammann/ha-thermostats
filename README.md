@@ -61,8 +61,11 @@ integration retries with a five-minute backoff.
 
 The valve runs its own weekly schedule in `auto`. A physical button press from
 `auto` to `heat` leaves the manual target alone for `manual_minutes` (60 by
-default). Pressing again to return to `auto` ends the override immediately.
-When the deadline passes, the integration returns the valve to `auto`.
+default). The hour starts when Home Assistant receives the mode change.
+Repeated Heat reports and target changes do not extend it. Returning to
+`auto` cancels the override immediately. An `off` report also cancels it
+and lets the normal policy resume. At expiry the next controller check
+(normally within 30 seconds) requests `auto` and retries until confirmed.
 
 Global or room vacation toggles hold `away_temperature` in `heat`; either
 toggle activates Urlaub for that room. The pause toggle holds the current
@@ -89,8 +92,11 @@ the TRV still decides when to open or close. Zigbee2MQTT says its
 The physical button has no separate Zigbee press event. The integration
 infers a press from an unsolicited mode transition, so another app writing
 `system_mode` directly is indistinguishable. It must be the only software
-writer of a valve once live. On restart, an unexpired manual deadline is
-restored. If a valve is already in `heat` with no saved deadline, the
+writer of a valve once live. The controller ignores broker-retained replays.
+After cancelling an unconfirmed vacation or pause command, it waits for an
+Auto acknowledgement before accepting a new manual override. On restart,
+an unexpired deadline is restored without forcing Heat before the first
+mode report. If a valve is already in `heat` with no saved deadline, the
 integration returns it to `auto` rather than guessing when a press happened.
 
 This controller uses the TRVZB's built-in temperature regulation. It does not
