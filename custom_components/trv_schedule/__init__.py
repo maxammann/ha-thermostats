@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 from collections.abc import Callable
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import voluptuous as vol
@@ -75,6 +76,7 @@ class Room:
             manual_until=deadline,
         )
         self.lock = asyncio.Lock()
+        self.revision = uuid4().hex
         self.last_sensor_value: float | None = None
         self.sensor_was_local = False
         self.smart_control_warned = False
@@ -229,13 +231,14 @@ class Coordinator:
                     "name": room.name,
                     "label": room.name.replace("_", " ").title(),
                     "source": "editor" if room.name in self._schedule_overrides else "yaml",
+                    "revision": room.revision,
                     "week": serialize_week(room.week),
                 }
                 for room in self.rooms.values()
             ],
         }
 
-    async def set_schedule(self, name: str, raw_week: dict | None) -> None:
+    async def set_schedule(self, name: str, raw_week: dict | None, revision: str | None) -> None:
         """Persist a UI override, then send all seven valve days."""
         room = self.rooms[name]
         if raw_week is None:
@@ -244,6 +247,15 @@ class Coordinator:
         else:
             week = parse_week(raw_week)
         async with self._schedule_lock, room.lock:
+            # Compare inside the write lock. Two tabs can finish a preview
+            # against the same revision before either reaches storage.
+            if not revision:
+                raise ValueError("Veralteter Editor. Bitte den Wochenplan neu laden.")
+            if revision != room.revision:
+                raise ValueError(
+                    "Der Wochenplan wurde inzwischen geändert oder neu geladen. "
+                    "Änderungen wurden nicht gespeichert. Bitte den aktuellen Plan in einem neuen Tab öffnen."
+                )
             overrides = dict(self._schedule_overrides)
             if raw_week is None:
                 overrides.pop(name, None)
@@ -252,6 +264,7 @@ class Coordinator:
             with self.repairs.track_io("schedule_save"):
                 await self.schedule_store.async_save(overrides)
             self._schedule_overrides = overrides
+            room.revision = uuid4().hex
             room.week = week
             self.repairs.clear("invalid_schedule", name)
             await self._write_schedule(room)
