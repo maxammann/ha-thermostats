@@ -1,4 +1,4 @@
-"""Admin-only week planner inside the TRV Schedule integration settings."""
+"""Admin-only week planner in the sidebar and integration settings."""
 
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ async def async_register(hass: HomeAssistant) -> None:
         hass,
         webcomponent_name="trv-schedule-panel",
         frontend_url_path=PANEL_PATH,
+        sidebar_title="Wochenplan",
+        sidebar_icon="mdi:calendar-clock",
         module_url=f"/{DOMAIN}/frontend/week-planner.js",
         require_admin=True,
         config_panel_domain=DOMAIN,

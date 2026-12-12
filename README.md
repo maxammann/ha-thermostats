@@ -29,9 +29,14 @@ all seven days for every room. A room without a separate thermometer can omit
 after changing the YAML or updating the integration. The YAML block defines
 rooms and provides each room's initial schedule.
 
-After startup, open **Settings → Devices & services → TRV Schedule Controller →
-Configure** for the built-in weekly planner. Select a room, click one or more
-existing time blocks, choose a temperature, and assign it. To add a heating
+After startup, open **Wochenplan** in the Home Assistant sidebar or use
+**Settings → Devices & services → TRV Schedule Controller → Configure**.
+Select a room and drag a divider to resize the two adjacent blocks in
+15-minute steps. The time appears above the divider. Use the arrow keys
+for 15-minute changes or Shift + arrow for single minutes. Escape cancels
+a drag. Midnight stays fixed and adjacent dividers cannot cross.
+
+Click one or more existing blocks to assign a temperature. To add a heating
 period, choose its days, start and end, then add it. **Save** validates the
 whole week and writes all seven days to that valve. Invalid plans remain in
 the editor with an error message; the valve is not changed. The 30-minute
