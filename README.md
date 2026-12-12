@@ -59,8 +59,12 @@ the status sensors. For a live one-room trial, temporarily configure only that
 room, disable its Better Thermostat entry and schedule automation, and remove
 it from any other automation that writes its mode or target. Then set
 `dry_run: false` and restart HA. Only one controller should write a TRV.
-If a valve has not reported its mode, or reports an old weekly schedule, the
-integration retries with a five-minute backoff.
+If a valve has not reported its mode, the integration retries with a
+five-minute backoff. Weekly schedule repairs rotate through the days, sending
+at most one day per valve every five minutes. A day reported with an old plan
+remains eligible until it matches. After a mode or schedule report, each
+missing day gets one extra attempt per full upload. Zigbee2MQTT cannot query
+weekly schedules, so delivery of a silent day remains unconfirmed.
 
 ## Behavior
 
