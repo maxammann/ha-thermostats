@@ -65,5 +65,17 @@
       "title": "Manual override deadlines could not be saved",
       "description": "Check Home Assistant storage space and logs. A restart may restore outdated deadlines. Verify any manual overrides on the dashboard."
     }
+  },
+  "services": {
+    "resume": {
+      "name": "Resume a stopped room",
+      "description": "Restore normal control after checking the valve and its connection.",
+      "fields": {
+        "room": {
+          "name": "Room",
+          "description": "Exact room name from configuration.yaml."
+        }
+      }
+    }
   }
 }

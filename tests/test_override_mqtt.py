@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 
 def load_integration():
@@ -19,10 +19,12 @@ def load_integration():
             "voluptuous", "homeassistant.components", "homeassistant.config_entries",
             "homeassistant.const", "homeassistant.core", "homeassistant.helpers",
             "homeassistant.helpers.discovery",
+            "homeassistant.helpers.service", "homeassistant.exceptions",
             "homeassistant.helpers.event", "homeassistant.helpers.storage", "trv_for_test.panel",
         )
     }
     modules["homeassistant.core"].callback = lambda function: function
+    modules["homeassistant.exceptions"].ServiceValidationError = ValueError
     modules[spec.name] = integration
     with patch.dict(sys.modules, modules):
         spec.loader.exec_module(integration)
@@ -86,7 +88,11 @@ class ManualOverrideMQTTTests(unittest.IsolatedAsyncioTestCase):
             clock.now.return_value = deadline
             coordinator._timer(deadline)
             await tasks.pop()
-            coordinator._publish.assert_awaited_once_with(
-                room, {"system_mode": "auto"}, "weekly schedule"
-            )
+            # At the three-hour deadline the valve has also been silent for
+            # over two hours. Send Auto once and query the overdue feedback.
+            self.assertEqual(coordinator._publish.await_args_list, [
+                call(room, {"system_mode": "auto"}, "weekly schedule"),
+                call(room, {"system_mode": "", "occupied_heating_setpoint": ""},
+                     "valve state query", suffix="get"),
+            ])
             coordinator.store.async_save.assert_awaited_with({})
