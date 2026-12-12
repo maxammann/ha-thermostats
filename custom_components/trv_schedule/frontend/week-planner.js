@@ -111,7 +111,7 @@ class TrvSchedulePanel extends HTMLElement {
   async save(reset) {
     this.busy = true; this.error = ""; this.message = ""; this.render();
     try {
-      const payload = {type: "trv_schedule/set_schedule", name: this.roomName};
+      const payload = {type: "trv_schedule/set_schedule", name: this.roomName, revision: this.room.revision};
       if (!reset) {
         payload.week = clone(this.room.week);
         const preview = await this.hass.callWS({...payload, preview: true});
