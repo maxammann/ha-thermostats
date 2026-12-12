@@ -33,6 +33,28 @@ _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = vol.Schema({vol.Optional(DOMAIN): dict}, extra=vol.ALLOW_EXTRA)
 
 
+def _external_celsius(state, max_age: timedelta) -> float | None:
+    """Translate the HA sensor's displayed unit to the TRVZB's Celsius input."""
+    if state is None:
+        return None
+    # A quiet thermometer can leave a perfectly numeric state in HA for days.
+    # last_changed would also expire a healthy sensor in a stable room.
+    if max_age and datetime.now(timezone.utc) - state.last_reported >= max_age:
+        return None
+    try:
+        value = float(state.state)
+    except (TypeError, ValueError):
+        return None
+    unit = state.attributes.get("unit_of_measurement")
+    if unit == "°F":
+        value = (value - 32) / 1.8
+    elif unit == "K":
+        value -= 273.15
+    elif unit not in (None, "°C"):
+        return None
+    return round(value, 1) if 0 <= value <= 99.9 else None
+
+
 def _is_on(hass: HomeAssistant, entity_id: str | None) -> bool:
     state = hass.states.get(entity_id) if entity_id else None
     return state is not None and state.state == "on"
@@ -43,6 +65,10 @@ class Room:
         self.name = str(raw["name"])
         self.friendly_name = str(raw["friendly_name"])
         self.room_sensor = raw.get("room_sensor")
+        max_age = raw.get("room_sensor_timeout_minutes", 120)
+        if type(max_age) is not int or not 0 <= max_age <= 1440:
+            raise ValueError(f"{self.name}: room_sensor_timeout_minutes must be 0–1440")
+        self.sensor_timeout = timedelta(minutes=max_age)
         self.local_vacation = raw.get("local_vacation")
         self.week = parse_week(raw["schedule"])
         self.away_temperature = float(raw.get("away_temperature", 16))
@@ -304,23 +330,19 @@ class Coordinator:
                 self._last_saved = saved
 
     async def _mirror_sensor(self, room: Room, *, force: bool = False) -> None:
-        if not room.room_sensor:
-            return
-        state = self.hass.states.get(room.room_sensor)
-        try:
-            value = round(float(state.state), 1) if state else None
-            if value is not None and not 0 <= value <= 99.9:
-                value = None
-        except (TypeError, ValueError):
-            value = None
+        state = self.hass.states.get(room.room_sensor) if room.room_sensor else None
+        value = _external_celsius(state, room.sensor_timeout)
         if value is None:
-            if not room.sensor_was_local:
+            # A broker acknowledgement does not confirm the valve received
+            # the selection. Retry on the existing half-hour refresh, too.
+            if force or not room.sensor_was_local:
                 await self._publish(
                     room,
                     {"temperature_sensor_select": "local_temperature"},
-                    "room sensor unavailable",
+                    "room sensor unavailable" if room.room_sensor else "radiator sensor configured",
                 )
                 room.sensor_was_local = True
+                room.last_sensor_value = None
             self._notify(room)
             return
         if force or room.sensor_was_local or room.last_sensor_value != value:

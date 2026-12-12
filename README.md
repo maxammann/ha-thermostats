@@ -76,7 +76,17 @@ Global or room vacation toggles hold `away_temperature` in `heat`; either
 toggle activates Urlaub for that room. The pause toggle holds the current
 target in `heat`. For rooms with an external thermometer, the integration
 mirrors its temperature to the TRV every 30 minutes and when it changes. It
-falls back to the TRV's local sensor if the external sensor is unavailable.
+falls back to the TRV's local sensor if the external sensor is unavailable,
+invalid or has gone two hours without a report. Each refresh retries that
+selection in case a command was missed. The first subsequent valid reading
+restores external control. The integration converts °F and K to °C and treats
+unitless readings as °C.
+
+Set `room_sensor_timeout_minutes` on a room to change the age limit (default
+120, range 0–1440). Use 0 for sensors that report only on change. Age uses
+[Home Assistant's last_reported](https://www.home-assistant.io/docs/configuration/state_object/)
+and is checked on sensor changes and every 30 minutes. A bridge that keeps
+republishing a cached reading can still make an offline sensor look current.
 
 One read-only enum sensor per room explains the selected policy: `Zeitplan`,
 `Manuell`, `Urlaub`, `Pausiert`, or `Warte auf Ventil` until the first valve
