@@ -69,6 +69,9 @@ class Room:
         self.verification = ScheduleCheck()
         self.reported_schedules: dict[str, str] = {}
         self.next_schedule_retry: datetime | None = None
+        self.repair_index = 0
+        self.unreported_days: set[str] = set()
+        self.feedback_since_upload = False
 
 
 class Coordinator:
@@ -152,7 +155,6 @@ class Coordinator:
         for room in self.rooms.values():
             await self._write_limits(room)
             await self._write_schedule(room)
-            room.next_schedule_retry = datetime.now(timezone.utc) + timedelta(minutes=5)
             await self._mirror_sensor(room, force=True)
             await self._publish(
                 room,
@@ -199,8 +201,16 @@ class Coordinator:
             room, self.valve_limits.mqtt_payload(), "global valve limits"
         )
 
-    async def _write_schedule(self, room: Room, days=DAYS) -> None:
-        # Z2M documents these fields as write-only; send every day at startup.
+    async def _write_schedule(self, room: Room, days=None) -> None:
+        if days is None:
+            # Old echoes cannot confirm a new upload. Set the grace period
+            # before the first await so startup reports cannot race a repair.
+            days = DAYS
+            room.reported_schedules.clear()
+            room.unreported_days = set(DAYS)
+            room.feedback_since_upload = False
+            room.repair_index = 0
+            room.next_schedule_retry = datetime.now(timezone.utc) + timedelta(minutes=5)
         for day in days:
             await self._publish(
                 room,
@@ -243,26 +253,37 @@ class Coordinator:
             room.week = week
             self.repairs.clear("invalid_schedule", name)
             await self._write_schedule(room)
-            room.next_schedule_retry = datetime.now(timezone.utc) + timedelta(minutes=5)
             await self._reconcile(room)
 
     async def _repair_schedule(self, room: Room) -> None:
         """Retry one unconfirmed valve day at a time without flooding Zigbee."""
         now = datetime.now(timezone.utc)
-        stale = next(
-            (
-                day for day in DAYS
-                if day in room.reported_schedules
-                and not matches_reported_day(room.week[day], room.reported_schedules[day])
-            ),
-            None,
-        )
-        self.repairs.watch("stale_schedule", room.name, not self.dry_run and stale is not None)
-        if stale is None or (room.next_schedule_retry is not None and now < room.next_schedule_retry):
+        stale = {
+            day for day in DAYS
+            if day in room.reported_schedules
+            and not matches_reported_day(room.week[day], room.reported_schedules[day])
+        }
+        self.repairs.watch("stale_schedule", room.name, not self.dry_run and bool(stale))
+        if room.next_schedule_retry is not None and now < room.next_schedule_retry:
             return
-        await self._write_schedule(room, days=(stale,))
-        room.next_schedule_retry = now + timedelta(minutes=5)
-        _LOGGER.warning("%s: retrying stale %s valve schedule", room.name, stale)
+        for offset in range(len(DAYS)):
+            index = (room.repair_index + offset) % len(DAYS)
+            day = DAYS[index]
+            reported = room.reported_schedules.get(day)
+            if reported is None:
+                # Z2M does not support /get for weekly schedules. Allow only
+                # one extra send per missing day once the device responds.
+                if not room.feedback_since_upload or day not in room.unreported_days:
+                    continue
+            elif day not in stale:
+                continue
+            room.repair_index = (index + 1) % len(DAYS)
+            room.next_schedule_retry = now + timedelta(minutes=5)
+            await self._write_schedule(room, days=(day,))
+            room.unreported_days.discard(day)
+            if reported is not None:
+                _LOGGER.warning("%s: retrying stale %s valve schedule", room.name, day)
+            return
 
     async def _reconcile(self, room: Room) -> None:
         await self._apply_policy(room)
@@ -336,9 +357,12 @@ class Coordinator:
             room.verification.observe(payload, received_at)
             before = room.controller.manual_until
             room.controller.observe(payload, received_at)
+            if payload.get("system_mode") in ("auto", "heat", "off"):
+                room.feedback_since_upload = True
             for day in DAYS:
                 reported = payload.get(f"weekly_schedule_{day}")
                 if isinstance(reported, str):
+                    room.feedback_since_upload = True
                     room.reported_schedules[day] = reported
             if before != room.controller.manual_until:
                 if room.controller.manual_until is not None:
