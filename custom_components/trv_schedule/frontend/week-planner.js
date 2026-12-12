@@ -4,6 +4,25 @@ const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({"&":"&amp;"
 const minute = (at) => Number(at.slice(0, 2)) * 60 + Number(at.slice(3, 5));
 const time = (value) => `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
 const clone = (value) => JSON.parse(JSON.stringify(value));
+const STEP = 15;
+
+// Each interior boundary is shared by the blocks on either side. Midnight
+// stays fixed, and even minute-precise YAML blocks must remain reachable.
+function limits(rows, index) {
+  const previous = minute(rows[index - 1].at);
+  const next = index + 1 < rows.length ? minute(rows[index + 1].at) : 1440;
+  return {min: previous + 1, max: next - 1};
+}
+
+function dragMinute(start, dx, width, {min, max}) {
+  const delta = dx * 1440 / width;
+  if (Math.abs(delta) < STEP / 2) return start;
+  const snapped = Math.round((start + delta) / STEP) * STEP;
+  const first = Math.ceil(min / STEP) * STEP;
+  const last = Math.floor(max / STEP) * STEP;
+  // Don't jump away from an existing off-grid time when already at an edge.
+  return Math.max(Math.min(start, first), Math.min(Math.max(start, last), snapped));
+}
 
 function normalized(rows) {
   return rows.sort((a, b) => minute(a.at) - minute(b.at)).filter((row, index, list) => index === 0 || row.temperature !== list[index - 1].temperature);
@@ -35,8 +54,16 @@ class TrvSchedulePanel extends HTMLElement {
     this.busy = false;
     this.error = "";
     this.message = "";
+    this.drag = null;
     this.shadowRoot.addEventListener("click", (event) => this.onClick(event));
     this.shadowRoot.addEventListener("change", (event) => this.onChange(event));
+    this.shadowRoot.addEventListener("pointerdown", (event) => this.startResize(event));
+    this.shadowRoot.addEventListener("pointermove", (event) => this.moveResize(event));
+    this.shadowRoot.addEventListener("pointerup", (event) => this.finishResize(event, true));
+    for (const type of ["pointercancel", "lostpointercapture"]) {
+      this.shadowRoot.addEventListener(type, (event) => this.finishResize(event, false));
+    }
+    this.shadowRoot.addEventListener("keydown", (event) => this.onKey(event));
   }
 
   set hass(value) {
@@ -44,7 +71,8 @@ class TrvSchedulePanel extends HTMLElement {
     if (value && !this.loaded && !this.busy) this.load();
   }
   get hass() { return this._hass; }
-  connectedCallback() { this.render(); if (this.hass && !this.loaded) this.load(); }
+  connectedCallback() { this.render(); if (this.hass && !this.loaded && !this.busy) this.load(); }
+  disconnectedCallback() { this.drag = null; }
   get room() { return this.rooms.find((room) => room.name === this.roomName); }
 
   async load() {
@@ -52,6 +80,7 @@ class TrvSchedulePanel extends HTMLElement {
     try {
       const data = await this.hass.callWS({type: "trv_schedule/get_schedules"});
       this.rooms = data.rooms;
+      this.savedRooms = clone(data.rooms);
       this.dryRun = data.dry_run;
       if (!this.roomName || !this.room) this.roomName = this.rooms[0]?.name || "";
       this.loaded = true;
@@ -64,6 +93,7 @@ class TrvSchedulePanel extends HTMLElement {
     const target = event.target;
     if (target.id === "room") {
       if (this.dirty && !window.confirm("Ungespeicherte Änderungen verwerfen?")) { this.render(); return; }
+      if (this.dirty) this.rooms = clone(this.savedRooms);
       this.roomName = target.value; this.selected.clear(); this.dirty = false; this.error = ""; this.message = "";
       this.render();
     } else if (target.id === "temperature") this.temperature = Number(target.value);
@@ -74,9 +104,92 @@ class TrvSchedulePanel extends HTMLElement {
     }
   }
 
+  startResize(event) {
+    const handle = event.target.closest("[data-boundary]");
+    if (!handle || this.busy || this.drag || !event.isPrimary || event.button !== 0) return;
+    const [day, position] = handle.dataset.boundary.split(":");
+    const index = Number(position);
+    const rows = this.room.week[day];
+    const track = handle.closest(".track");
+    const width = track.getBoundingClientRect().width;
+    if (!width) return;
+    event.preventDefault();
+    handle.focus({preventScroll: true});
+    handle.setPointerCapture(event.pointerId);
+    const start = minute(rows[index].at);
+    this.drag = {handle, track, rows, index, start, value: start, width,
+      x: event.clientX, id: event.pointerId, bounds: limits(rows, index)};
+    handle.classList.add("dragging");
+  }
+
+  moveResize(event) {
+    const drag = this.drag;
+    if (!drag || drag.id !== event.pointerId) return;
+    const {handle, track, rows, index, start, x, width, bounds} = drag;
+    const value = dragMinute(start, event.clientX - x, width, bounds);
+    if (value === drag.value) return;
+    drag.value = value;
+    const slots = track.querySelectorAll(".slot");
+    slots[index - 1].style.width = `${(value - minute(rows[index - 1].at)) / 14.4}%`;
+    slots[index].style.left = handle.style.left = `${value / 14.4}%`;
+    slots[index].style.width = `${(bounds.max + 1 - value) / 14.4}%`;
+    handle.setAttribute("aria-valuenow", value);
+    handle.setAttribute("aria-valuetext", time(value));
+    handle.querySelector(".bubble").textContent = time(value);
+  }
+
+  finishResize(event, commit) {
+    if (!this.drag || this.drag.id !== event.pointerId) return;
+    if (commit) this.moveResize(event);
+    const {handle, value} = this.drag;
+    this.drag = null;
+    this.setBoundary(handle, commit ? value : null);
+  }
+
+  onKey(event) {
+    if (event.key === "Escape" && this.drag) {
+      event.preventDefault();
+      this.finishResize({pointerId: this.drag.id}, false);
+      return;
+    }
+    const handle = event.target.closest("[data-boundary]");
+    if (!handle || this.drag || this.busy) return;
+    const step = event.shiftKey ? 1 : STEP;
+    const current = Number(handle.getAttribute("aria-valuenow"));
+    const next = {ArrowLeft: current - step, ArrowRight: current + step,
+      ArrowDown: current - step, ArrowUp: current + step,
+      Home: Number(handle.getAttribute("aria-valuemin")),
+      End: Number(handle.getAttribute("aria-valuemax"))}[event.key];
+    if (typeof next !== "number") return;
+    event.preventDefault();
+    this.setBoundary(handle, next);
+  }
+
+  setBoundary(handle, value) {
+    const key = handle.dataset.boundary;
+    const [day, position] = key.split(":");
+    const rows = this.room.week[day];
+    const {min, max} = limits(rows, Number(position));
+    if (value !== null) {
+      const at = time(Math.max(min, Math.min(max, value)));
+      if (at !== rows[position].at) {
+        rows[position].at = at;
+        this.dirty = true;
+        this.error = "";
+        this.message = "Noch nicht gespeichert";
+      }
+    }
+    this.render();
+    this.shadowRoot.querySelector(`[data-boundary="${key}"]`).focus({preventScroll: true});
+  }
+
   async onClick(event) {
     const button = event.target.closest("button");
-    if (!button || this.busy) return;
+    if (!button || this.busy || this.drag) return;
+    if (button.dataset.action === "menu") {
+      this.dispatchEvent(new CustomEvent("hass-toggle-menu", {bubbles: true, composed: true}));
+      return;
+    }
     if (button.dataset.slot) {
       const key = button.dataset.slot;
       if (this.selected.has(key)) this.selected.delete(key); else this.selected.add(key);
@@ -113,7 +226,8 @@ class TrvSchedulePanel extends HTMLElement {
       const payload = {type: "trv_schedule/set_schedule", name: this.roomName};
       if (!reset) payload.week = clone(this.room.week);
       const data = await this.hass.callWS(payload);
-      this.rooms = data.rooms; this.dirty = false;
+      this.rooms = data.rooms; this.savedRooms = clone(data.rooms); this.dirty = false;
+      this.selected.clear();
       this.message = reset ? "YAML-Zeitplan wiederhergestellt" : this.dryRun ? "Zeitplan gespeichert · Ventilbefehle nur protokolliert" : "Zeitplan gespeichert und an das Ventil gesendet";
     } catch (error) { this.error = error.message || String(error); }
     finally { this.busy = false; this.render(); }
@@ -146,7 +260,15 @@ class TrvSchedulePanel extends HTMLElement {
         .hours { display:flex; justify-content:space-between; }
         .dayrow { margin:7px 0; }
         .daylabel { font-weight:700; }
-        .track { height:47px; position:relative; border-radius:9px; overflow:hidden; background:var(--secondary-background-color,#edf0f2); background-image:linear-gradient(to right,transparent calc(25% - 1px),#00000012 25%,transparent calc(25% + 1px),transparent calc(50% - 1px),#00000012 50%,transparent calc(50% + 1px),transparent calc(75% - 1px),#00000012 75%,transparent calc(75% + 1px)); }
+        .track { height:50px; position:relative; border-radius:9px; background:var(--secondary-background-color,#edf0f2); }
+        .boundary { position:absolute; top:0; width:24px; height:30px; transform:translateX(-50%); display:grid; place-items:center; z-index:2; cursor:ew-resize; touch-action:none; user-select:none; outline:none; }
+        .boundary::before { content:""; width:6px; height:16px; border-radius:5px; background:var(--card-background-color,#fff); border:1px solid #253e5266; box-shadow:0 1px 3px #0002; }
+        .boundary:is(:hover,:focus-visible,.dragging)::before { background:var(--primary-color,#1479ad); outline:2px solid var(--card-background-color,#fff); }
+        .bubble { display:none; position:absolute; bottom:100%; min-width:54px; text-align:center; border-radius:7px; padding:4px 7px; background:var(--primary-text-color,#20252b); color:var(--card-background-color,#fff); font-weight:700; font-variant-numeric:tabular-nums; pointer-events:none; }
+        .boundary:is(:hover,:focus-visible,.dragging) { z-index:3; }
+        .boundary:is(:hover,:focus-visible,.dragging) .bubble { display:block; }
+        .menu { background:none; border:none; font-size:23px; color:inherit; cursor:pointer; padding:3px 8px; }
+        .title { display:flex; align-items:center; gap:10px; }
         .slot { position:absolute; top:3px; bottom:3px; border:0; border-right:2px solid var(--card-background-color,#fff); border-radius:7px; color:#fff; font-size:11px; font-weight:750; padding:3px 4px; cursor:pointer; display:flex; align-items:center; justify-content:center; text-align:center; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
         .slot.cool { background:#467b99; } .slot.warm { background:#d17943; } .slot.hot { background:#bf5b5b; }
         .slot:hover { filter:brightness(1.09); } .slot.selected { outline:3px solid var(--primary-color,#1680bc); outline-offset:-3px; box-shadow:inset 0 0 0 2px #fff; z-index:1; }
@@ -161,10 +283,10 @@ class TrvSchedulePanel extends HTMLElement {
         button.action:disabled { opacity:.45; cursor:default; } button.secondary { background:var(--secondary-background-color,#edf0f2); color:var(--primary-text-color,#20252b); }
         .footer { margin-top:17px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
         .notice { min-height:18px; font-size:12px; } .notice.error { color:var(--error-color,#b43737); } .notice.success { color:#338663; }
-        @media(max-width:700px) { .editgrid { grid-template-columns:1fr; } .card { padding:14px; } .slot { font-size:9px; } .track { height:41px; } }
+        @media(max-width:700px) { .editgrid { grid-template-columns:1fr; } .card { padding:14px; } .slot { font-size:10px; padding:1px; } .scale,.dayrow { grid-template-columns:24px minmax(0,1fr); gap:5px; } header { flex-wrap:wrap; gap:8px; } }
       </style>
       <main>
-        <header><div><div class="eyebrow">TRV Schedule Controller</div><h1>Wochenplan</h1><p>Temperaturen direkt im Ventil planen</p></div><div class="badges">${this.dryRun ? '<span class="badge">Vorschau · dry run</span>' : ''}<span class="badge">Mo–So</span></div></header>
+        <header><div class="title"><button type="button" class="menu" data-action="menu" aria-label="Seitenleiste umschalten">☰</button><div><div class="eyebrow">TRV Schedule Controller</div><h1>Wochenplan</h1><p>Temperaturen direkt im Ventil planen</p></div></div><div class="badges">${this.dryRun ? '<span class="badge">Vorschau · dry run</span>' : ''}<span class="badge">Mo–So</span></div></header>
         ${room ? `<section class="card">
           <div class="toolbar"><div><label for="room">Raum</label><br><select id="room">${this.rooms.map((item) => `<option value="${esc(item.name)}" ${item.name === this.roomName ? "selected" : ""}>${esc(item.label)}</option>`).join("")}</select></div><span class="badge">${room.source === "yaml" ? "Aus YAML" : "Im Editor gespeichert"}</span></div>
           <div class="scale"><span></span><div class="hours"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div></div>
@@ -172,9 +294,15 @@ class TrvSchedulePanel extends HTMLElement {
             const start = minute(row.at), end = index + 1 < list.length ? minute(list[index + 1].at) : 1440;
             const key = `${day}:${index}`;
             const tone = row.temperature >= 21 ? "hot" : row.temperature >= 19 ? "warm" : "cool";
-            return `<button type="button" class="slot ${tone} ${this.selected.has(key) ? "selected" : ""}" data-slot="${key}" style="left:${start / 14.4}%;width:${(end - start) / 14.4}%" title="${LABELS[dayIndex]} ${row.at}–${end === 1440 ? "24:00" : time(end)} · ${row.temperature} °C" aria-pressed="${this.selected.has(key)}">${row.temperature}°</button>`;
+            const label = `${LABELS[dayIndex]} ${row.at}–${time(end)} · ${row.temperature} °C`;
+            const bounds = index && limits(list, index);
+            const handle = index ? `<span class="boundary" data-boundary="${key}" role="slider" tabindex="0"
+              style="left:${start / 14.4}%" aria-label="${LABELS[dayIndex]} Wechsel von ${list[index - 1].temperature} auf ${row.temperature} °C"
+              aria-valuemin="${bounds.min}" aria-valuemax="${bounds.max}" aria-valuenow="${start}" aria-valuetext="${row.at}">
+              <span class="bubble" aria-hidden="true">${row.at}</span></span>` : "";
+            return `${handle}<button type="button" class="slot ${tone} ${this.selected.has(key) ? "selected" : ""}" data-slot="${key}" style="left:${start / 14.4}%;width:${(end - start) / 14.4}%" title="${label}" aria-label="${label}" aria-pressed="${this.selected.has(key)}">${row.temperature}°</button>`;
           }).join("")}</div></div>`).join("")}
-          <p class="hint">Blöcke antippen, um mehrere auszuwählen. Die Uhrzeiten bleiben dabei erhalten.</p>
+          <p class="hint">Grenzen ziehen, um die Uhrzeit zu ändern. Pfeiltasten verschieben um 15 Minuten, mit Umschalt um eine Minute. Blöcke antippen, um mehrere auszuwählen.</p>
         </section>
         <div class="editgrid"><section class="card"><h2>Ausgewählte Blöcke</h2><p>${this.selected.size} ausgewählt · Zieltemperatur ändern</p><div class="fields"><div class="field"><label for="temperature">Temperatur</label><select id="temperature">${Array.from({length:63}, (_, index) => 4 + index * .5).map((value) => `<option value="${value}" ${value === this.temperature ? "selected" : ""}>${value.toFixed(1)} °C</option>`).join("")}</select></div></div><div class="actions"><button class="action" data-action="apply" ${this.selected.size ? "" : "disabled"}>Temperatur zuweisen</button><button class="action secondary" data-action="clear" ${this.selected.size ? "" : "disabled"}>Auswahl löschen</button></div></section>
         <section class="card"><h2>Neuen Zeitraum setzen</h2><p>Für ausgewählte Tage, mit Rückkehr zum vorigen Plan am Ende</p><div class="daychecks">${DAYS.map((day, index) => `<label><input type="checkbox" data-day="${day}" ${this.days.has(day) ? "checked" : ""}>${LABELS[index]}</label>`).join("")}</div><div class="fields"><div class="field"><label for="start">Von</label>${selectTime("start", this.start)}</div><div class="field"><label for="end">Bis</label>${selectTime("end", this.end)}</div></div><button class="action secondary" data-action="add">Zeitraum hinzufügen</button></section></div>

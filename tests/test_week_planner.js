@@ -27,3 +27,21 @@ assert.deepEqual(insert(base, 480, 720, 19), [
   {at: "12:00", temperature: 16},
 ]);
 console.log("week planner interval tests passed");
+
+const {limits, dragMinute} = context;
+const morning = limits(base, 1);
+const evening = limits(base, 2);
+// At 720 px per day, 30 px is one hour. The grab offset should not matter.
+assert.equal(dragMinute(495, -30, 720, morning), 435);
+assert.equal(dragMinute(495, 30, 720, morning), 555);
+assert.equal(dragMinute(690, -15, 720, evening), 660);
+assert.equal(dragMinute(495, 999, 720, morning), 675);
+assert.equal(dragMinute(495, -999, 720, morning), 15);
+assert.equal(dragMinute(690, 999, 720, evening), 1425);
+assert.equal(dragMinute(690, -999, 720, evening), 510);
+// No movement or no free grid point must leave off-grid YAML times intact.
+assert.equal(dragMinute(497, 1, 720, morning), 497);
+const narrow = {min: 494, max: 494};
+assert.equal(dragMinute(494, 200, 720, narrow), 494);
+assert.equal(dragMinute(494, -200, 720, narrow), 494);
+console.log("week planner resize tests passed");
