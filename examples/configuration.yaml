@@ -3,7 +3,7 @@
 trv_schedule:
   dry_run: true
   mqtt_prefix: zigbee2mqtt
-  manual_minutes: 60
+  manual_minutes: 180
   valve_limits:
     minimum_open_percent: 0
     maximum_open_percent: 100

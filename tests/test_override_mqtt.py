@@ -29,10 +29,16 @@ def load_integration():
 
 
 class ManualOverrideMQTTTests(unittest.IsolatedAsyncioTestCase):
+    def test_explicit_yaml_duration_overrides_default(self):
+        trv = load_integration()
+        hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        coordinator = trv.Coordinator(hass, {"manual_minutes": 60, "rooms": []})
+        self.assertEqual(coordinator.manual_minutes, 60)
+
     async def test_report_queue_restart_and_timer(self):
         trv = load_integration()
         start = datetime(2026, 12, 8, 8, tzinfo=timezone.utc)
-        deadline = start + timedelta(hours=1)
+        deadline = start + timedelta(hours=3)
         tasks = []
         hass = SimpleNamespace(
             config=SimpleNamespace(time_zone="UTC"), async_create_task=tasks.append
@@ -60,7 +66,7 @@ class ManualOverrideMQTTTests(unittest.IsolatedAsyncioTestCase):
             receive(SimpleNamespace(payload=heat.payload, retain=True))
             self.assertFalse(tasks)
             receive(heat)
-            # Even if the task runs late, the hour begins at receipt.
+            # Even if the task runs late, the override begins at receipt.
             clock.now.return_value = start + timedelta(minutes=5)
             await tasks.pop()
             saved = coordinator.store.async_save.await_args.args[0]
