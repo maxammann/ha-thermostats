@@ -69,6 +69,21 @@ it from any other automation that writes its mode or target. Then set
 If a valve has not reported its mode, or reports an old weekly schedule, the
 integration retries with a five-minute backoff.
 
+## Zigbee2MQTT startup checks
+
+The integration listens to `bridge/state`, `bridge/devices` and `bridge/event`
+under the configured MQTT prefix. It only monitors the configured friendly
+names. HA shows a persistent notification for an unsupported valve, a pending
+or failed interview, or an interview that completes after startup. The room
+sensor exposes `bridge_startup_issue` separately from the active heating policy.
+
+Late recognition can leave a TRVZB using the wrong weekday. Check the active
+target and the valve's time replies before taking action. Once every valve is
+recognized, restarting Zigbee2MQTT can restore its time handler. A fresh online
+announcement followed by a healthy live device list clears the warning. A
+retained inventory can reveal an outstanding problem when HA starts, but
+cannot reconstruct earlier interviews. No automatic restart or write occurs.
+
 ## Behavior
 
 The valve runs its own weekly schedule in `auto`. A physical button press from
