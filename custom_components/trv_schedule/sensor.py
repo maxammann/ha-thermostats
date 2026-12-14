@@ -100,6 +100,8 @@ class ControlReasonSensor(SensorEntity):
         }
         if sources:
             attrs["vacation_source"] = ", ".join(sources)
+        if self._room.bridge_issue:
+            attrs["bridge_startup_issue"] = self._room.bridge_issue
         if reason == "manual" and self._room.controller.manual_until is not None:
             attrs["manual_until"] = self._room.controller.manual_until.isoformat()
         return REASON_LABELS[reason], attrs, reason

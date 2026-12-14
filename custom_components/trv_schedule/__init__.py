@@ -23,6 +23,7 @@ from homeassistant.helpers.discovery import async_load_platform
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
+from .bridge import BridgeMonitor
 from .controller import RoomController
 from .schedule import DAYS, encode_day, matches_reported_day, parse_week, serialize_week, temperature_at
 from .valve import ValveLimits
@@ -42,6 +43,7 @@ class Room:
     def __init__(self, raw: dict, manual_minutes: int, saved_until: str | None) -> None:
         self.name = str(raw["name"])
         self.friendly_name = str(raw["friendly_name"])
+        self.bridge_issue: str | None = None
         self.room_sensor = raw.get("room_sensor")
         self.local_vacation = raw.get("local_vacation")
         self.week = parse_week(raw["schedule"])
@@ -114,6 +116,13 @@ class Coordinator:
         if cleaned_overrides:
             await self.schedule_store.async_save(self._schedule_overrides)
 
+        bridge = BridgeMonitor(self)
+        for topic in ("state", "event", "devices"):
+            self._unsubs.append(
+                await mqtt.async_subscribe(
+                    self.hass, f"{self.prefix}/bridge/{topic}", bridge.receive, qos=0,
+                )
+            )
         for room in self.rooms.values():
             self._unsubs.append(
                 await mqtt.async_subscribe(
