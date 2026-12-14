@@ -21,10 +21,12 @@ class RoomController:
     the integration requires a single software writer for each valve.
     """
 
+    DEFAULT_MANUAL_MINUTES = 180
+
     def __init__(
         self,
         *,
-        manual_minutes: int = 60,
+        manual_minutes: int = DEFAULT_MANUAL_MINUTES,
         away_temperature: float = 16.0,
         manual_until: datetime | None = None,
     ) -> None:

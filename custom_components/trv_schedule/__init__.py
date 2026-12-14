@@ -77,7 +77,7 @@ class Coordinator:
         self.prefix = str(raw.get("mqtt_prefix", "zigbee2mqtt")).rstrip("/")
         self.global_vacation = raw.get("global_vacation")
         self.pause = raw.get("pause")
-        self.manual_minutes = int(raw.get("manual_minutes", 60))
+        self.manual_minutes = int(raw.get("manual_minutes", RoomController.DEFAULT_MANUAL_MINUTES))
         if self.manual_minutes < 1:
             raise ValueError("manual_minutes must be positive")
         self.valve_limits = ValveLimits.from_config(raw.get("valve_limits"))

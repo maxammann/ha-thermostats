@@ -2,10 +2,10 @@
 
 A Home Assistant custom integration for SONOFF TRVZB radiator valves connected
 through Zigbee2MQTT. It stores a weekly schedule in each valve and uses the
-valve's physical Auto/Manual button for a one-hour manual override. Weekly
-schedules, room vacation, and global pause have been verified with five live
-valves. The physical button override still needs a live button test. The
-integration defaults to `dry_run: true`.
+valve's physical Auto/Manual button for a manual override that lasts three
+hours by default. Weekly schedules, room vacation, and global pause have
+been verified with five live valves. The physical button override still
+needs a live button test. The integration defaults to `dry_run: true`.
 
 <!-- ha-marketplace:exclude-start -->
 ## Install the integration
@@ -87,8 +87,10 @@ cannot reconstruct earlier interviews. No automatic restart or write occurs.
 ## Behavior
 
 The valve runs its own weekly schedule in `auto`. A physical button press from
-`auto` to `heat` leaves the manual target alone for `manual_minutes` (60 by
-default). The hour starts when Home Assistant receives the mode change.
+`auto` to `heat` starts a manual override when Home Assistant receives the
+mode change. The default duration is 180 minutes (three hours). If your YAML
+sets `manual_minutes: 60`, change it to `180` or remove the setting to use
+the new default. Active overrides keep their saved deadlines.
 Repeated Heat reports and target changes do not extend it. Returning to
 `auto` cancels the override immediately. An `off` report also cancels it
 and lets the normal policy resume. At expiry the next controller check
