@@ -1,0 +1,10 @@
+resume:
+  name: Resume a stopped room
+  description: Restore normal control after checking the valve and its connection.
+  fields:
+    room:
+      name: Room
+      description: Exact room name from configuration.yaml.
+      required: true
+      selector:
+        text:

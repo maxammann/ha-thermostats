@@ -18,10 +18,12 @@ def load_integration():
         name: Mock() for name in (
             "voluptuous", "homeassistant.components", "homeassistant.config_entries",
             "homeassistant.const", "homeassistant.core", "homeassistant.helpers.discovery",
+            "homeassistant.helpers.service", "homeassistant.exceptions",
             "homeassistant.helpers.event", "homeassistant.helpers.storage", "trv_for_test.panel",
         )
     }
     modules["homeassistant.core"].callback = lambda function: function
+    modules["homeassistant.exceptions"].ServiceValidationError = ValueError
     modules[spec.name] = integration
     with patch.dict(sys.modules, modules):
         spec.loader.exec_module(integration)
