@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import voluptuous as vol
 
-from homeassistant.components import mqtt
+from homeassistant.components import mqtt, persistent_notification
 from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, EVENT_STATE_CHANGED, Platform
 from homeassistant.core import HomeAssistant, callback
@@ -27,6 +27,7 @@ from .bridge import BridgeMonitor
 from .controller import RoomController
 from .schedule import DAYS, encode_day, matches_reported_day, parse_week, serialize_week, temperature_at
 from .valve import ValveLimits
+from .verification import ScheduleCheck
 from .panel import async_register as async_register_panel
 
 DOMAIN = "trv_schedule"
@@ -64,6 +65,7 @@ class Room:
         self.last_sensor_value: float | None = None
         self.sensor_was_local = False
         self.smart_control_warned = False
+        self.verification = ScheduleCheck()
         self.reported_schedules: dict[str, str] = {}
         self.next_schedule_retry: datetime | None = None
 
@@ -252,6 +254,32 @@ class Coordinator:
                 return
 
     async def _reconcile(self, room: Room) -> None:
+        await self._apply_policy(room)
+        now = datetime.now(timezone.utc)
+        check = room.verification
+        previous = check.warning
+        enabled = (
+            room.controller.status_reason(now) == "schedule"
+            and room.controller.observed_mode == "auto"
+            and room.controller.pending_mode is None
+        )
+        if check.check(room.week, now, now.astimezone(self.local_zone), enabled):
+            await self._publish(
+                room, {"system_mode": "", "occupied_heating_setpoint": ""},
+                "verify active schedule", suffix="get",
+            )
+        if previous != check.warning:
+            notification_id = f"{DOMAIN}_schedule_{room.name}"
+            if check.warning:
+                persistent_notification.async_create(
+                    self.hass, check.warning.message(),
+                    title=f"{room.name} – Zeitplanabweichung", notification_id=notification_id,
+                )
+            else:
+                persistent_notification.async_dismiss(self.hass, notification_id)
+            self._notify(room)
+
+    async def _apply_policy(self, room: Room) -> None:
         now = datetime.now(timezone.utc)
         local_now = now.astimezone(self.local_zone)
         before = room.controller.manual_until
@@ -280,6 +308,7 @@ class Coordinator:
                     room.smart_control_warned = True
             elif payload.get("smart_temperature_control") is False:
                 room.smart_control_warned = False
+            room.verification.observe(payload, received_at)
             before = room.controller.manual_until
             room.controller.observe(payload, received_at)
             for day in DAYS:
