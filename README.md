@@ -92,6 +92,22 @@ scheduled target, the preferred temperature source, and `manual_until` for
 an active override. `dry_run` distinguishes a preview from live control. The
 existing Zigbee2MQTT climate entity remains the thermostat shown in HA.
 
+### Verifying the active schedule
+
+While Auto is following the weekly plan, the controller compares the valve's
+reported target with the active slot in HA's local time zone. A five-minute
+difference triggers a read of mode and setpoint. After ten minutes, if both
+have been reported again and the discrepancy persists, the room sensor shows
+`Zeitplanabweichung` and HA creates a persistent notification. It lists other
+weekdays with that target at the same time as possible clues. A match alone
+cannot establish the valve's date. The warning clears on recovery or when
+manual control, pause or vacation takes over.
+
+Unanswered checks retry at five-minute intervals. Retained replays are ignored.
+Zigbee2MQTT's optional `last_seen` helps filter old readings, although cached
+attributes may arrive with new messages. This check never changes a target,
+switches modes or restarts the bridge. It also runs in dry run.
+
 The global `valve_limits` block sets a minimum opening when the TRV closes and
 a maximum opening when it heats. The example uses 0% and 100%, allowing full
 closure and full opening. For example, a future 10% minimum is sent as a
