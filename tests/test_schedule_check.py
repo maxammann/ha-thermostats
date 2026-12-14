@@ -126,17 +126,23 @@ class ActiveScheduleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.snapshot().native_value, "Pausiert")
 
     async def test_manual_override_pause_and_vacation_suppress_checks(self):
-        for mode in ("manual", "pause", "away"):
+        for index, mode in enumerate(("manual", "pause", "away")):
             with self.subTest(mode=mode):
+                start = index * 15
                 self.hass.states.clear()
-                await self.at(0, AUTO)
+                await self.at(start, AUTO)
                 if mode == "manual":
-                    await self.at(1, {"system_mode": "heat", "occupied_heating_setpoint": 24})
+                    await self.at(start + 1, {"system_mode": "heat", "occupied_heating_setpoint": 24})
                 else:
                     self.hass.states[f"input_boolean.{mode}"] = SimpleNamespace(state="on")
-                    await self.at(1)
-                await self.at(6)
-                await self.at(12)
+                    await self.at(start + 1)
+                    # Acknowledge the controller's hold so missing reports are
+                    # not a second, independent reason to query the valve.
+                    await self.at(start + 2, {
+                        "system_mode": "heat", "occupied_heating_setpoint": 16 if mode == "away" else 20,
+                    })
+                await self.at(start + 6)
+                await self.at(start + 12)
                 self.assertIsNone(self.room.verification.warning)
                 self.publish.assert_not_awaited()
                 self.notify.async_create.assert_not_called()
