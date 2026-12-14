@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import voluptuous as vol
 
-from homeassistant.components import mqtt
+from homeassistant.components import mqtt, persistent_notification
 from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, EVENT_STATE_CHANGED, Platform
 from homeassistant.core import HomeAssistant, callback
@@ -24,9 +24,11 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
 from .bridge import BridgeMonitor
+from .clock_recovery import ClockRecovery
 from .controller import RoomController
 from .schedule import DAYS, encode_day, matches_reported_day, parse_week, serialize_week, temperature_at
 from .valve import ValveLimits
+from .verification import ScheduleCheck
 from .panel import async_register as async_register_panel
 
 DOMAIN = "trv_schedule"
@@ -64,6 +66,7 @@ class Room:
         self.last_sensor_value: float | None = None
         self.sensor_was_local = False
         self.smart_control_warned = False
+        self.verification = ScheduleCheck()
         self.reported_schedules: dict[str, str] = {}
         self.next_schedule_retry: datetime | None = None
 
@@ -90,6 +93,9 @@ class Coordinator:
         self._store_lock = asyncio.Lock()
         self._unsubs: list = []
         self.local_zone = ZoneInfo(hass.config.time_zone)
+        self.clock_recovery = None
+        if raw.get("restart_on_clock_mismatch") is True and raw.get("dry_run") is False:
+            self.clock_recovery = ClockRecovery(self)
 
     async def start(self) -> None:
         if not await mqtt.async_wait_for_mqtt_client(self.hass):
@@ -116,6 +122,8 @@ class Coordinator:
         if cleaned_overrides:
             await self.schedule_store.async_save(self._schedule_overrides)
 
+        if self.clock_recovery:
+            await self.clock_recovery.load()
         bridge = BridgeMonitor(self)
         for topic in ("state", "event", "devices"):
             self._unsubs.append(
@@ -252,6 +260,35 @@ class Coordinator:
                 return
 
     async def _reconcile(self, room: Room) -> None:
+        await self._apply_policy(room)
+        now = datetime.now(timezone.utc)
+        check = room.verification
+        previous = check.warning
+        enabled = (
+            room.controller.status_reason(now) == "schedule"
+            and room.controller.observed_mode == "auto"
+            and room.controller.pending_mode is None
+        )
+        if check.check(room.week, now, now.astimezone(self.local_zone), enabled):
+            await self._publish(
+                room, {"system_mode": "", "occupied_heating_setpoint": ""},
+                "verify active schedule", suffix="get",
+            )
+        if previous != check.warning:
+            notification_id = f"{DOMAIN}_schedule_{room.name}"
+            if check.warning:
+                persistent_notification.async_create(
+                    self.hass, check.warning.message(),
+                    title=f"{room.name} – Zeitplanabweichung", notification_id=notification_id,
+                )
+            else:
+                persistent_notification.async_dismiss(self.hass, notification_id)
+            self._notify(room)
+
+        if self.clock_recovery:
+            await self.clock_recovery.check(room, now)
+
+    async def _apply_policy(self, room: Room) -> None:
         now = datetime.now(timezone.utc)
         local_now = now.astimezone(self.local_zone)
         before = room.controller.manual_until
@@ -280,6 +317,9 @@ class Coordinator:
                     room.smart_control_warned = True
             elif payload.get("smart_temperature_control") is False:
                 room.smart_control_warned = False
+            room.verification.observe(payload, received_at)
+            if self.clock_recovery and isinstance(payload.get("update"), dict):
+                self.clock_recovery.observe_update(room, payload["update"].get("state"))
             before = room.controller.manual_until
             room.controller.observe(payload, received_at)
             for day in DAYS:
@@ -387,6 +427,8 @@ class Coordinator:
         self.stop()
 
     def stop(self) -> None:
+        if self.clock_recovery:
+            self.clock_recovery.bridge_state(False)
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()

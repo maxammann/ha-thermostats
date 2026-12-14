@@ -23,6 +23,7 @@ REASON_LABELS = {
     "manual": "Manuell",
     "vacation": "Urlaub",
     "paused": "Pausiert",
+    "mismatch": "Zeitplanabweichung",
 }
 REASON_ICONS = {
     "waiting": "mdi:help-circle-outline",
@@ -30,6 +31,7 @@ REASON_ICONS = {
     "manual": "mdi:hand-back-right",
     "vacation": "mdi:beach",
     "paused": "mdi:pause-circle",
+    "mismatch": "mdi:calendar-alert",
 }
 
 
@@ -53,7 +55,7 @@ class ControlReasonSensor(SensorEntity):
 
     _attr_should_poll = False
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = ["Zeitplan", "Manuell", "Urlaub", "Pausiert", "Warte auf Ventil"]
+    _attr_options = list(REASON_LABELS.values())
 
     def __init__(self, coordinator: Coordinator, room: Room) -> None:
         self._coordinator = coordinator
@@ -104,6 +106,11 @@ class ControlReasonSensor(SensorEntity):
             attrs["bridge_startup_issue"] = self._room.bridge_issue
         if reason == "manual" and self._room.controller.manual_until is not None:
             attrs["manual_until"] = self._room.controller.manual_until.isoformat()
+        warning = self._room.verification.warning
+        if reason == "schedule" and warning:
+            reason = "mismatch"
+            attrs["reported_target"] = warning.reported
+            attrs["matching_weekdays"] = list(warning.matching_days)
         return REASON_LABELS[reason], attrs, reason
 
     def _is_on(self, entity_id: str | None) -> bool:
