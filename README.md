@@ -46,6 +46,9 @@ Planner edits are stored in Home Assistant's `.storage` and override only that
 room's YAML schedule on restart. **Reset to YAML** removes its override and
 immediately restores the YAML schedule on the valve. Keep the YAML schedule as
 a fallback. Changing non-schedule YAML settings still requires a restart.
+Each save or reset checks that the room still has the revision you opened.
+If another tab saved this room or HA restarted, your draft stays visible.
+Open the current plan in a fresh tab and reapply your changes there.
 The planner is available to Home Assistant administrators only. It also opens
 directly at `/trv-schedule` if the integration tile has not refreshed yet.
 
@@ -59,6 +62,24 @@ module URL so a changed planner loads under a new cache key.
 Each day needs a transition at `00:00` and can have at most six transitions.
 Temperatures must be 4–35°C in 0.5°C steps. The valve changes its target at
 each transition; this integration does not predict warm-up time.
+
+### Minimum scheduled heating period
+
+Each scheduled temperature increase holds at least that target for 60 minutes
+of local schedule time. A 20:30 rise followed by a 21:00 setback runs until
+21:30. A higher target can start immediately and starts its own hour. This
+works across midnight and from Sunday into Monday. Start the last warm period
+by 20:30 if the room needs to drop to its setback at 21:30.
+
+The planner previews any extensions on the first save. Review the adjusted
+days and save again to apply them. The controller applies the same rule to
+YAML and saved schedules at startup, and programs the resulting week into
+the valve. If extending a period would exceed six transitions on the next
+day, the planner rejects the change. At startup a previously valid plan that
+cannot fit keeps its original times and logs an error for that room.
+
+The thermostat can close the valve as soon as the room is warm enough.
+Manual mode, vacation and pause still take precedence over the schedule.
 
 Keep `dry_run: true` first. The integration logs each control command it would
 publish, without changing a valve. It sends a read-only state query to populate

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 from collections.abc import Callable
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import voluptuous as vol
@@ -25,7 +26,10 @@ from homeassistant.helpers.storage import Store
 
 from .bridge import BridgeMonitor
 from .controller import RoomController
-from .schedule import DAYS, encode_day, matches_reported_day, parse_week, serialize_week, temperature_at
+from .schedule import (
+    DAYS, ScheduleCapacityError, encode_day, matches_reported_day, parse_week,
+    serialize_week, temperature_at, validate_week,
+)
 from .valve import ValveLimits
 from .verification import ScheduleCheck
 from .panel import async_register as async_register_panel
@@ -40,6 +44,15 @@ def _is_on(hass: HomeAssistant, entity_id: str | None) -> bool:
     return state is not None and state.state == "on"
 
 
+def _startup_week(name: str, raw: dict) -> dict:
+    """Keep a previously valid room usable if a midnight extension cannot fit."""
+    try:
+        return parse_week(raw)
+    except ScheduleCapacityError as err:
+        _LOGGER.error("%s: keeping original schedule without minimum duration: %s", name, err)
+        return validate_week(raw)
+
+
 class Room:
     def __init__(self, raw: dict, manual_minutes: int, saved_until: str | None) -> None:
         self.name = str(raw["name"])
@@ -47,7 +60,7 @@ class Room:
         self.bridge_issue: str | None = None
         self.room_sensor = raw.get("room_sensor")
         self.local_vacation = raw.get("local_vacation")
-        self.week = parse_week(raw["schedule"])
+        self.week = _startup_week(self.name, raw["schedule"])
         self.away_temperature = float(raw.get("away_temperature", 16))
         if self.away_temperature * 2 != int(self.away_temperature * 2):
             raise ValueError(f"{self.name}: away_temperature needs 0.5°C steps")
@@ -62,6 +75,7 @@ class Room:
             manual_until=deadline,
         )
         self.lock = asyncio.Lock()
+        self.revision = uuid4().hex
         self.last_sensor_value: float | None = None
         self.sensor_was_local = False
         self.smart_control_warned = False
@@ -105,7 +119,7 @@ class Coordinator:
             room = Room(raw, self.manual_minutes, saved.get(str(raw["name"])))
             if room.name in self._schedule_overrides:
                 try:
-                    room.week = parse_week(self._schedule_overrides[room.name])
+                    room.week = _startup_week(room.name, self._schedule_overrides[room.name])
                 except (ValueError, KeyError, TypeError, AttributeError) as err:
                     _LOGGER.warning("Ignoring invalid saved schedule for %s: %s", room.name, err)
                     self._schedule_overrides.pop(room.name)
@@ -213,13 +227,14 @@ class Coordinator:
                     "name": room.name,
                     "label": room.name.replace("_", " ").title(),
                     "source": "editor" if room.name in self._schedule_overrides else "yaml",
+                    "revision": room.revision,
                     "week": serialize_week(room.week),
                 }
                 for room in self.rooms.values()
             ],
         }
 
-    async def set_schedule(self, name: str, raw_week: dict | None) -> None:
+    async def set_schedule(self, name: str, raw_week: dict | None, revision: str | None) -> None:
         """Persist a UI override, then send all seven valve days."""
         room = self.rooms[name]
         if raw_week is None:
@@ -228,6 +243,15 @@ class Coordinator:
         else:
             week = parse_week(raw_week)
         async with self._schedule_lock, room.lock:
+            # Compare inside the write lock. Two tabs can finish a preview
+            # against the same revision before either reaches storage.
+            if not revision:
+                raise ValueError("Veralteter Editor. Bitte den Wochenplan neu laden.")
+            if revision != room.revision:
+                raise ValueError(
+                    "Der Wochenplan wurde inzwischen geändert oder neu geladen. "
+                    "Änderungen wurden nicht gespeichert. Bitte den aktuellen Plan in einem neuen Tab öffnen."
+                )
             overrides = dict(self._schedule_overrides)
             if raw_week is None:
                 overrides.pop(name, None)
@@ -235,6 +259,7 @@ class Coordinator:
                 overrides[name] = serialize_week(week)
             await self.schedule_store.async_save(overrides)
             self._schedule_overrides = overrides
+            room.revision = uuid4().hex
             room.week = week
             await self._write_schedule(room)
             room.next_schedule_retry = datetime.now(timezone.utc) + timedelta(minutes=5)
