@@ -2,6 +2,8 @@
 # friendly name and entity IDs with values from your own installation.
 trv_schedule:
   dry_run: true
+  # Optional. This can briefly interrupt every device on the Zigbee2MQTT bridge.
+  restart_on_clock_mismatch: false
   mqtt_prefix: zigbee2mqtt
   manual_minutes: 60
   valve_limits:

@@ -56,6 +56,7 @@ class ScheduleCheck:
         self.target: float | None = None
         self.target_at: datetime | None = None
         self.auto_at: datetime | None = None
+        self.confirmed_at: datetime | None = None
         self._slot: tuple[date, float] | None = None
         self._since: datetime | None = None
         self._query_at: datetime | None = None
@@ -74,6 +75,10 @@ class ScheduleCheck:
             return
         if 4 <= target <= 35:
             self.target, self.target_at = target, stamp
+            # A bridge restart needs stronger evidence than an advisory.
+            self.confirmed_at = (
+                stamp if "last_seen" in payload and payload.get("system_mode") == "auto" else None
+            )
 
     def check(self, week: dict, now: datetime, local: datetime, enabled: bool) -> bool:
         """Return whether the coordinator should issue a read-only query."""
@@ -81,6 +86,7 @@ class ScheduleCheck:
         if not enabled:
             self.target = None
             self.target_at = self.auto_at = None
+            self.confirmed_at = None
         if self.target is None or abs(self.target - expected) < 0.26:
             self._slot = None
             self._since = self._query_at = None

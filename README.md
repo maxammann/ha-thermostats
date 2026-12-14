@@ -82,7 +82,32 @@ target and the valve's time replies before taking action. Once every valve is
 recognized, restarting Zigbee2MQTT can restore its time handler. A fresh online
 announcement followed by a healthy live device list clears the warning. A
 retained inventory can reveal an outstanding problem when HA starts, but
-cannot reconstruct earlier interviews. No automatic restart or write occurs.
+cannot reconstruct earlier interviews. By default these checks only warn.
+
+### Optional clock recovery
+
+Set `restart_on_clock_mismatch: true` alongside `dry_run: false` under
+`trv_schedule` to allow a bridge restart. **This briefly interrupts Zigbee2MQTT
+for every device on that bridge.** Leave it disabled if that is unacceptable.
+This option works with stock Zigbee2MQTT and requires its `last_seen` field
+in a timestamp format such as ISO 8601 with a time zone.
+
+HA must observe the live bridge startup. A configured valve must initially
+appear as unsupported and later be recognized at the same Zigbee address.
+All configured TRVZBs must have completed their interviews. The active
+Auto target must disagree with today's schedule for ten minutes and match
+the target from two weekdays earlier. That offset is consistent with the
+30-year difference between the Unix and Zigbee time origins. HA checks the
+reported schedules for both days, then requests one more read. It needs a
+fresh timestamped Auto and target report together within two minutes.
+
+HA skips recovery during a reported HA update or a known scheduled or active
+valve update. It cannot detect updates that were never reported. HA saves a
+24-hour cooldown before sending one non-retained
+[`bridge/request/restart`](https://www.zigbee2mqtt.io/guide/usage/mqtt_topics_and_messages.html#zigbee2mqtt-bridge-request-restart)
+request for the whole bridge. The notification confirms the request only.
+Each valve asks for the time on its own schedule. Check its reported target
+after synchronization. A target match alone cannot prove its clock is correct.
 
 ## Behavior
 
@@ -120,8 +145,8 @@ manual control, pause or vacation takes over.
 
 Unanswered checks retry at five-minute intervals. Retained replays are ignored.
 Zigbee2MQTT's optional `last_seen` helps filter old readings, although cached
-attributes may arrive with new messages. This check never changes a target,
-switches modes or restarts the bridge. It also runs in dry run.
+attributes may arrive with new messages. This check never changes a target
+or switches modes. It also runs in dry run, which disables clock recovery.
 
 The global `valve_limits` block sets a minimum opening when the TRV closes and
 a maximum opening when it heats. The example uses 0% and 100%, allowing full
