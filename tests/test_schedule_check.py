@@ -76,9 +76,16 @@ class ActiveScheduleTests(unittest.IsolatedAsyncioTestCase):
         await self.at(7, {"occupied_heating_setpoint": 20})
         await self.at(9)
         self.notify.async_create.assert_not_called()
+        self.trv.ir.async_create_issue.assert_not_called()
         await self.at(10)
         await self.at(11, AUTO)
         self.notify.async_create.assert_called_once()
+        self.trv.ir.async_create_issue.assert_called_once()
+        issue = self.trv.ir.async_create_issue.call_args
+        self.assertEqual(issue.args[1:], ("trv_schedule", "schedule_mismatch:Room"))
+        self.assertEqual(issue.kwargs["translation_placeholders"], {
+            "room": "Room", "reported": "20", "scheduled": "16",
+        })
         sensor = self.snapshot()
         self.assertEqual(sensor.native_value, "Zeitplanabweichung")
         attrs = sensor.extra_state_attributes
@@ -86,6 +93,7 @@ class ActiveScheduleTests(unittest.IsolatedAsyncioTestCase):
                          ("auto", 16, 20))
         self.assertEqual(attrs["matching_weekdays"], ["Samstag", "Sonntag"])
         await self.at(12, {"occupied_heating_setpoint": 16})
+        self.trv.ir.async_delete_issue.assert_called_once_with(*issue.args)
         self.assertEqual(self.snapshot().native_value, "Zeitplan")
         self.notify.async_dismiss.assert_called_once_with(
             self.hass, self.notify.async_create.call_args.kwargs["notification_id"],
@@ -101,6 +109,7 @@ class ActiveScheduleTests(unittest.IsolatedAsyncioTestCase):
         await self.at(10)
         await self.at(10.5)
         self.notify.async_create.assert_not_called()
+        self.trv.ir.async_create_issue.assert_not_called()
         self.assertEqual(self.publish.await_count, 2)
         await self.at(11, {**AUTO, "last_seen": int((START + 11 * MINUTE).timestamp() * 1000)})
         self.notify.async_create.assert_called_once()

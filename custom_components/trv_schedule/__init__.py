@@ -19,18 +19,19 @@ from homeassistant.components import mqtt, persistent_notification
 from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, EVENT_STATE_CHANGED, Platform
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.discovery import async_load_platform
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
 from .bridge import BridgeMonitor
 from .controller import RoomController
+from .issues import DOMAIN, Repairs
 from .schedule import DAYS, encode_day, matches_reported_day, parse_week, serialize_week, temperature_at
 from .valve import ValveLimits
 from .verification import ScheduleCheck
 from .panel import async_register as async_register_panel
 
-DOMAIN = "trv_schedule"
 _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = vol.Schema({vol.Optional(DOMAIN): dict}, extra=vol.ALLOW_EXTRA)
 
@@ -73,6 +74,7 @@ class Room:
 class Coordinator:
     def __init__(self, hass: HomeAssistant, raw: dict) -> None:
         self.hass = hass
+        self.repairs = Repairs(hass)
         self.dry_run = bool(raw.get("dry_run", True))
         self.prefix = str(raw.get("mqtt_prefix", "zigbee2mqtt")).rstrip("/")
         self.global_vacation = raw.get("global_vacation")
@@ -108,6 +110,7 @@ class Coordinator:
                     room.week = parse_week(self._schedule_overrides[room.name])
                 except (ValueError, KeyError, TypeError, AttributeError) as err:
                     _LOGGER.warning("Ignoring invalid saved schedule for %s: %s", room.name, err)
+                    self.repairs.report("invalid_schedule", room.name)
                     self._schedule_overrides.pop(room.name)
                     cleaned_overrides = True
             if room.name in self.rooms:
@@ -185,9 +188,10 @@ class Coordinator:
         if self.dry_run and suffix != "get":
             _LOGGER.info("DRY RUN %s %s: %s (%s)", room.name, topic, payload, reason)
             return
-        await mqtt.async_publish(
-            self.hass, topic, json.dumps(payload), qos=1, retain=False
-        )
+        with self.repairs.track_io("mqtt_publish", room.name):
+            await mqtt.async_publish(
+                self.hass, topic, json.dumps(payload), qos=1, retain=False
+            )
         _LOGGER.info("Sent %s: %s (%s)", room.name, payload, reason)
 
     async def _write_limits(self, room: Room) -> None:
@@ -233,9 +237,11 @@ class Coordinator:
                 overrides.pop(name, None)
             else:
                 overrides[name] = serialize_week(week)
-            await self.schedule_store.async_save(overrides)
+            with self.repairs.track_io("schedule_save"):
+                await self.schedule_store.async_save(overrides)
             self._schedule_overrides = overrides
             room.week = week
+            self.repairs.clear("invalid_schedule", name)
             await self._write_schedule(room)
             room.next_schedule_retry = datetime.now(timezone.utc) + timedelta(minutes=5)
             await self._reconcile(room)
@@ -243,15 +249,20 @@ class Coordinator:
     async def _repair_schedule(self, room: Room) -> None:
         """Retry one unconfirmed valve day at a time without flooding Zigbee."""
         now = datetime.now(timezone.utc)
-        if room.next_schedule_retry is not None and now < room.next_schedule_retry:
+        stale = next(
+            (
+                day for day in DAYS
+                if day in room.reported_schedules
+                and not matches_reported_day(room.week[day], room.reported_schedules[day])
+            ),
+            None,
+        )
+        self.repairs.watch("stale_schedule", room.name, not self.dry_run and stale is not None)
+        if stale is None or (room.next_schedule_retry is not None and now < room.next_schedule_retry):
             return
-        for day in DAYS:
-            reported = room.reported_schedules.get(day)
-            if reported is not None and not matches_reported_day(room.week[day], reported):
-                await self._write_schedule(room, days=(day,))
-                room.next_schedule_retry = now + timedelta(minutes=5)
-                _LOGGER.warning("%s: retrying stale %s valve schedule", room.name, day)
-                return
+        await self._write_schedule(room, days=(stale,))
+        room.next_schedule_retry = now + timedelta(minutes=5)
+        _LOGGER.warning("%s: retrying stale %s valve schedule", room.name, stale)
 
     async def _reconcile(self, room: Room) -> None:
         await self._apply_policy(room)
@@ -271,11 +282,16 @@ class Coordinator:
         if previous != check.warning:
             notification_id = f"{DOMAIN}_schedule_{room.name}"
             if check.warning:
+                self.repairs.report(
+                    "schedule_mismatch", room.name,
+                    reported=f"{check.warning.reported:g}", scheduled=f"{check.warning.scheduled:g}",
+                )
                 persistent_notification.async_create(
                     self.hass, check.warning.message(),
                     title=f"{room.name} – Zeitplanabweichung", notification_id=notification_id,
                 )
             else:
+                self.repairs.clear("schedule_mismatch", room.name)
                 persistent_notification.async_dismiss(self.hass, notification_id)
             self._notify(room)
 
@@ -289,7 +305,13 @@ class Coordinator:
             paused=_is_on(self.hass, self.pause),
             fallback_temperature=temperature_at(room.week, local_now),
         )
-        for command in room.controller.reconcile(now):
+        commands = room.controller.reconcile(now)
+        self.repairs.watch(
+            "mode_unconfirmed", room.name,
+            room.controller.observed_mode is None
+            or (not self.dry_run and room.controller.pending_mode is not None),
+        )
+        for command in commands:
             await self._publish(room, command.payload, command.reason)
         if before != room.controller.manual_until:
             await self._save_deadlines()
@@ -306,8 +328,11 @@ class Coordinator:
                         room.name,
                     )
                     room.smart_control_warned = True
+                    if not self.dry_run and self.valve_limits.maximum_open_percent < 100:
+                        self.repairs.report("opening_limit", room.name)
             elif payload.get("smart_temperature_control") is False:
                 room.smart_control_warned = False
+                self.repairs.clear("opening_limit", room.name)
             room.verification.observe(payload, received_at)
             before = room.controller.manual_until
             room.controller.observe(payload, received_at)
@@ -338,7 +363,8 @@ class Coordinator:
         }
         async with self._store_lock:
             if saved != self._last_saved:
-                await self.store.async_save(saved)
+                with self.repairs.track_io("deadline_save"):
+                    await self.store.async_save(saved)
                 self._last_saved = saved
 
     async def _mirror_sensor(self, room: Room, *, force: bool = False) -> None:
@@ -351,6 +377,7 @@ class Coordinator:
                 value = None
         except (TypeError, ValueError):
             value = None
+        self.repairs.watch("room_sensor", room.name, value is None)
         if value is None:
             if not room.sensor_was_local:
                 await self._publish(
@@ -415,7 +442,8 @@ class Coordinator:
     def _stop(self, event) -> None:
         self.stop()
 
-    def stop(self) -> None:
+    def stop(self, *, failed_setup: bool = False) -> None:
+        self.repairs.stop(failed_setup=failed_setup)
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
@@ -429,11 +457,18 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     try:
         coordinator = Coordinator(hass, config[DOMAIN])
         await coordinator.start()
-    except (RuntimeError, ValueError, KeyError) as err:
+    except Exception as err:
         if coordinator is not None:
-            coordinator.stop()
+            coordinator.stop(failed_setup=True)
+        ir.async_create_issue(
+            hass, DOMAIN, "setup_failed", is_fixable=False,
+            severity=ir.IssueSeverity.ERROR, translation_key="setup_failed",
+        )
+        if not isinstance(err, (RuntimeError, ValueError, KeyError)):
+            raise
         _LOGGER.error("Could not start TRV schedule prototype: %s", err)
         return False
+    ir.async_delete_issue(hass, DOMAIN, "setup_failed")
     hass.data[DOMAIN] = coordinator
     await async_register_panel(hass)
     hass.async_create_task(

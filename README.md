@@ -69,6 +69,36 @@ it from any other automation that writes its mode or target. Then set
 If a valve has not reported its mode, or reports an old weekly schedule, the
 integration retries with a five-minute backoff.
 
+## Problems shown in Settings
+
+Open **Settings → System → Repairs** for the affected room and suggested
+checks in English or German. Home Assistant counts these issues on the
+Settings badge. Repeated reports update the same issue for each problem
+and room. The existing sidebar notifications for device recognition and
+active target mismatches remain available.
+
+| What the controller detects | When it appears | What clears it |
+| --- | --- | --- |
+| Controller startup failed | Immediately | Successful startup |
+| Zigbee2MQTT reports an unsupported valve or an incomplete, failed or late interview | On detection | A new online announcement and healthy live inventory |
+| Active target differs from the Auto schedule | After 10 minutes and fresh confirmation of mode and target | The target matches, the slot changes, or Auto verification stops |
+| Zigbee2MQTT explicitly reports offline | After 10 minutes offline | An online report |
+| Missing initial mode or unconfirmed mode change | After 10 minutes | A corresponding mode report |
+| Reported weekly plan differs from the saved plan | After 10 minutes | The reported days match again |
+| Configured room thermometer has no valid reading | After 10 minutes | A valid reading |
+| Smart temperature control may override a maximum opening below 100% | On detection | The valve reports smart control off |
+| Invalid saved room schedule fell back to YAML | On startup | Save the plan or reset it to YAML |
+| MQTT publish raised an error | Immediately | The next successful publish for that room |
+| Weekly plan or manual deadlines could not be saved | Immediately | A successful write to the affected store |
+
+These are informational repairs with instructions. They never send extra
+commands or restart a service. Home Assistant rechecks runtime conditions
+after a restart. In dry run, the controller skips warnings about unconfirmed
+writes and opening limits. A successful MQTT publish does not establish
+that a valve moved. A quiet device that previously reported its mode
+does not by itself trigger a missing-mode warning. Individual malformed
+messages and normal retries stay in the logs.
+
 ## Zigbee2MQTT startup checks
 
 The integration listens to `bridge/state`, `bridge/devices` and `bridge/event`

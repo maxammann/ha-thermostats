@@ -46,6 +46,7 @@ class BridgeMonitor:
             state = data.get("state") if isinstance(data, dict) else data
             if state in ("online", "offline"):
                 self._offline = state == "offline"
+                self._coordinator.repairs.watch("bridge_offline", None, self._offline)
                 # Retained state is also delivered when only HA reconnects.
                 if self._offline:
                     self._awaiting_inventory.clear()
@@ -106,6 +107,7 @@ class BridgeMonitor:
         room.bridge_issue = issue
         key = f"trv_schedule_bridge_{room.name}"
         if issue:
+            self._coordinator.repairs.report("bridge", room.name, translation=f"bridge_{issue}")
             persistent_notification.async_create(
                 self._coordinator.hass,
                 f"{MESSAGES[issue]} Bitte Geräteerkennung und aktiven Sollwert prüfen. "
@@ -114,5 +116,6 @@ class BridgeMonitor:
                 notification_id=key,
             )
         else:
+            self._coordinator.repairs.clear("bridge", room.name)
             persistent_notification.async_dismiss(self._coordinator.hass, key)
         self._coordinator._notify(room)
