@@ -17,7 +17,8 @@ def load_integration():
     modules = {
         name: Mock() for name in (
             "voluptuous", "homeassistant.components", "homeassistant.config_entries",
-            "homeassistant.const", "homeassistant.core", "homeassistant.helpers.discovery",
+            "homeassistant.const", "homeassistant.core", "homeassistant.helpers",
+            "homeassistant.helpers.discovery",
             "homeassistant.helpers.event", "homeassistant.helpers.storage", "trv_for_test.panel",
         )
     }

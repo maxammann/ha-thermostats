@@ -1,0 +1,69 @@
+{
+  "config": {
+    "abort": {
+      "requires_yaml": "Add the rooms to configuration.yaml first, then use Configure to open the weekly planner."
+    }
+  },
+  "issues": {
+    "setup_failed": {
+      "title": "TRV Schedule Controller could not start",
+      "description": "Automatic changes and manual override expiry may be unavailable. Check the TRV Schedule Controller logs, the `trv_schedule` section of `configuration.yaml` and the MQTT integration. Restart Home Assistant after correcting the problem."
+    },
+    "bridge_offline": {
+      "title": "Zigbee2MQTT is offline",
+      "description": "Zigbee2MQTT has reported being offline for at least 10 minutes. Check the bridge and its MQTT connection. Check any valves left in manual mode, as they may keep their last target."
+    },
+    "bridge_unsupported": {
+      "title": "Zigbee2MQTT does not recognize the valve in {room}",
+      "description": "Check the device model and firmware support in Zigbee2MQTT. Verify the valve's target after device recognition completes."
+    },
+    "bridge_interview_failed": {
+      "title": "Valve interview failed in {room}",
+      "description": "Check the valve battery and Zigbee connection, then retry the interview in Zigbee2MQTT. Check the active target once the interview succeeds."
+    },
+    "bridge_interview_pending": {
+      "title": "Valve interview still pending in {room}",
+      "description": "Check the device in Zigbee2MQTT. If the interview does not finish, check the battery and Zigbee connection and retry the interview."
+    },
+    "bridge_late_interview": {
+      "title": "Check the valve clock in {room}",
+      "description": "Zigbee2MQTT recognized the valve after startup and may have missed its time correction. Compare the active target with the weekly plan. If the weekday is wrong, restart Zigbee2MQTT after it recognizes all valves."
+    },
+    "schedule_mismatch": {
+      "title": "Valve target differs from the schedule in {room}",
+      "description": "In Auto the valve reports {reported} °C, while the weekly plan calls for {scheduled} °C. Check the active slot, the valve clock and weekday, and other automations that control this valve."
+    },
+    "stale_schedule": {
+      "title": "Weekly plan still unconfirmed in {room}",
+      "description": "The last weekly plan reported by the valve has differed from the saved plan for at least 10 minutes. Check its Zigbee connection and compare the reported days with Wochenplan. Save the correct plan again if needed."
+    },
+    "mode_unconfirmed": {
+      "title": "Valve mode unconfirmed in {room}",
+      "description": "The controller has waited at least 10 minutes for the valve to report its mode or confirm a change. Check its mode and target at the radiator, then check the battery, Zigbee connection and device name in Zigbee2MQTT."
+    },
+    "room_sensor": {
+      "title": "Room thermometer unavailable in {room}",
+      "description": "There has been no usable temperature from the configured room sensor for at least 10 minutes. The fallback is the radiator sensor. Check the thermometer battery, connection and `room_sensor` entity ID."
+    },
+    "opening_limit": {
+      "title": "Valve opening limit may be ignored in {room}",
+      "description": "Smart temperature control may override the configured maximum opening. Check the valve settings in Zigbee2MQTT. If you need the limit, disable smart temperature control and verify the opening degree."
+    },
+    "invalid_schedule": {
+      "title": "Saved weekly plan was invalid in {room}",
+      "description": "The controller fell back to the YAML schedule. Review all seven days in Wochenplan, then save the intended plan or select Reset to YAML."
+    },
+    "mqtt_publish": {
+      "title": "MQTT send failed for {room}",
+      "description": "Check the MQTT integration and broker, then verify the valve's mode, target and schedule. A later successful publish clears this alert but does not confirm the valve received the failed command."
+    },
+    "schedule_save": {
+      "title": "Weekly plan could not be saved",
+      "description": "Check Home Assistant storage space and logs, then save the plan again in Wochenplan. The previous saved plan still applies."
+    },
+    "deadline_save": {
+      "title": "Manual override deadlines could not be saved",
+      "description": "Check Home Assistant storage space and logs. A restart may restore outdated deadlines. Verify any manual overrides on the dashboard."
+    }
+  }
+}

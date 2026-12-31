@@ -1,0 +1,69 @@
+{
+  "config": {
+    "abort": {
+      "requires_yaml": "Lege zuerst die Räume in configuration.yaml an. Öffne anschließend den Wochenplan über Konfigurieren."
+    }
+  },
+  "issues": {
+    "setup_failed": {
+      "title": "Die Heizsteuerung konnte nicht starten",
+      "description": "Automatische Änderungen und die Rückkehr aus dem manuellen Betrieb können ausfallen. Prüfe die Protokolle von TRV Schedule Controller, den Abschnitt `trv_schedule` in `configuration.yaml` und die MQTT-Integration. Starte Home Assistant nach der Korrektur neu."
+    },
+    "bridge_offline": {
+      "title": "Zigbee2MQTT ist offline",
+      "description": "Zigbee2MQTT meldet seit mindestens 10 Minuten, dass es offline ist. Prüfe die Bridge und ihre MQTT-Verbindung. Kontrolliere Ventile im manuellen Betrieb, da sie den letzten Sollwert beibehalten können."
+    },
+    "bridge_unsupported": {
+      "title": "Zigbee2MQTT erkennt das Ventil in {room} nicht",
+      "description": "Prüfe, ob Zigbee2MQTT das Gerätemodell und die Firmware unterstützt. Kontrolliere nach erfolgreicher Erkennung den aktiven Sollwert."
+    },
+    "bridge_interview_failed": {
+      "title": "Geräteabfrage in {room} fehlgeschlagen",
+      "description": "Prüfe Batterie und Zigbee-Verbindung des Ventils und wiederhole die Geräteabfrage in Zigbee2MQTT. Kontrolliere anschließend den aktiven Sollwert."
+    },
+    "bridge_interview_pending": {
+      "title": "Geräteabfrage in {room} noch offen",
+      "description": "Prüfe den Gerätestatus in Zigbee2MQTT. Falls die Abfrage hängen bleibt, prüfe Batterie und Zigbee-Verbindung und wiederhole die Abfrage."
+    },
+    "bridge_late_interview": {
+      "title": "Ventiluhr in {room} prüfen",
+      "description": "Zigbee2MQTT hat das Ventil erst nach dem Start erkannt. Die Zeitkorrektur könnte fehlen. Vergleiche den aktiven Sollwert mit dem Wochenplan. Wenn der Wochentag falsch ist, starte Zigbee2MQTT neu, sobald alle Ventile erkannt wurden."
+    },
+    "schedule_mismatch": {
+      "title": "Sollwert in {room} weicht vom Wochenplan ab",
+      "description": "Das Ventil meldet im Automatikmodus {reported} °C. Im Wochenplan stehen {scheduled} °C. Prüfe das aktuelle Zeitfenster, Uhrzeit und Wochentag des Ventils sowie andere Automationen, die das Ventil steuern."
+    },
+    "stale_schedule": {
+      "title": "Wochenplan in {room} noch nicht bestätigt",
+      "description": "Der zuletzt vom Ventil gemeldete Wochenplan weicht seit mindestens 10 Minuten vom gespeicherten Plan ab. Prüfe die Zigbee-Verbindung und vergleiche die gemeldeten Tage mit dem Wochenplan. Speichere den richtigen Plan bei Bedarf erneut."
+    },
+    "mode_unconfirmed": {
+      "title": "Ventilmodus in {room} nicht bestätigt",
+      "description": "Die Steuerung wartet seit mindestens 10 Minuten auf den Ventilmodus oder die Bestätigung eines Wechsels. Prüfe Modus und Sollwert direkt am Heizkörper. Kontrolliere dann Batterie, Zigbee-Verbindung und Gerätenamen in Zigbee2MQTT."
+    },
+    "room_sensor": {
+      "title": "Raumthermometer in {room} nicht verfügbar",
+      "description": "Seit mindestens 10 Minuten fehlt ein gültiger Messwert des Raumthermometers. Als Ersatz dient der Heizkörpersensor. Prüfe Batterie, Verbindung und die unter `room_sensor` hinterlegte Entitäts-ID."
+    },
+    "opening_limit": {
+      "title": "Öffnungsgrenze in {room} möglicherweise unwirksam",
+      "description": "Die intelligente Temperaturregelung kann die maximale Ventilöffnung außer Kraft setzen. Prüfe die Einstellungen in Zigbee2MQTT. Falls du die Begrenzung benötigst, deaktiviere die intelligente Temperaturregelung und kontrolliere den Öffnungsgrad."
+    },
+    "invalid_schedule": {
+      "title": "Gespeicherter Wochenplan für {room} war ungültig",
+      "description": "Die Steuerung verwendet wieder den YAML-Plan. Prüfe alle sieben Tage im Wochenplan. Speichere den gewünschten Plan oder setze ihn auf YAML zurück."
+    },
+    "mqtt_publish": {
+      "title": "MQTT-Nachricht für {room} konnte nicht gesendet werden",
+      "description": "Prüfe die MQTT-Integration und den Broker. Kontrolliere danach Modus, Sollwert und Wochenplan am Ventil. Nach dem nächsten erfolgreichen Senden verschwindet diese Meldung. Ob das Ventil den fehlgeschlagenen Befehl erhalten hat, bleibt offen."
+    },
+    "schedule_save": {
+      "title": "Wochenplan konnte nicht gespeichert werden",
+      "description": "Prüfe Speicherplatz und Protokolle von Home Assistant und speichere den Wochenplan erneut. Der bisher gespeicherte Plan gilt weiter."
+    },
+    "deadline_save": {
+      "title": "Endzeiten für den manuellen Betrieb konnten nicht gespeichert werden",
+      "description": "Prüfe Speicherplatz und Protokolle von Home Assistant. Nach einem Neustart können veraltete Endzeiten gelten. Kontrolliere den manuellen Betrieb im Dashboard."
+    }
+  }
+}

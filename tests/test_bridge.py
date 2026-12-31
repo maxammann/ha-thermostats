@@ -23,6 +23,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         trv = load_integration()
         self.notify = trv.bridge.persistent_notification
+        self.registry = trv.ir
+        self.delay = trv.issues.async_call_later
         self.callbacks = {}
         self.removers = []
 
@@ -65,11 +67,18 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.b.bridge_issue)
         self.changed.assert_called_once()
         self.notify.async_create.assert_called_once()
+        self.registry.async_create_issue.assert_called_once()
+        issue = self.registry.async_create_issue.call_args
+        self.assertEqual(issue.args[1:], ("trv_schedule", "bridge:A"))
+        self.assertEqual(issue.kwargs["translation_key"], "bridge_unsupported")
         # Z2M publishes the refreshed inventory before the interview event.
         self.receive("devices", [HEALTHY])
         self.receive("event", interview("successful", supported=True))
         self.assertEqual(self.a.bridge_issue, "late_interview")
         self.assertEqual(self.notify.async_create.call_count, 2)
+        updated = self.registry.async_create_issue.call_args
+        self.assertEqual(updated.args, issue.args)
+        self.assertEqual(updated.kwargs["translation_key"], "bridge_late_interview")
         ids = {c.kwargs["notification_id"] for c in self.notify.async_create.call_args_list}
         self.assertEqual(len(ids), 1)
         self.receive("state", {"state": "offline"})
@@ -77,10 +86,26 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.receive("devices", [HEALTHY], retained=True)
         self.receive("devices", [{**HEALTHY, "friendly_name": "valve-B"}])
         self.assertEqual(self.a.bridge_issue, "late_interview")
+        self.registry.async_delete_issue.assert_not_called()
         self.receive("devices", [HEALTHY])
         self.assertIsNone(self.a.bridge_issue)
+        self.registry.async_delete_issue.assert_called_once_with(*issue.args)
         self.notify.async_dismiss.assert_called_once_with(self.c.hass, ids.pop())
         self.assertEqual(self.changed.call_count, 3)
+        self.c._publish.assert_not_called()
+
+    def test_one_bridge_outage_issue_after_grace_cleared_on_reconnect(self):
+        self.receive("state", "offline", retained=True)
+        self.receive("state", "offline")
+        self.delay.assert_called_once()
+        self.registry.async_create_issue.assert_not_called()
+        self.delay.call_args.args[2](None)
+        self.receive("state", "offline")
+        self.registry.async_create_issue.assert_called_once()
+        issue = self.registry.async_create_issue.call_args
+        self.assertEqual(issue.args[1:], ("trv_schedule", "bridge_offline"))
+        self.receive("state", "online")
+        self.registry.async_delete_issue.assert_called_once_with(*issue.args)
         self.c._publish.assert_not_called()
 
     def test_retained_snapshot_only_gives_current_status(self):
