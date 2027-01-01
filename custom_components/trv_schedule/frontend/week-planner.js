@@ -1,5 +1,5 @@
-const DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
-const LABELS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+const DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "holiday"];
+const LABELS = {monday: "Mo", tuesday: "Di", wednesday: "Mi", thursday: "Do", friday: "Fr", saturday: "Sa", sunday: "So", holiday: "Feiertage"};
 const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[char]);
 const minute = (at) => Number(at.slice(0, 2)) * 60 + Number(at.slice(3, 5));
 const time = (value) => `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
@@ -119,14 +119,25 @@ class TrvSchedulePanel extends HTMLElement {
   connectedCallback() { this.render(); if (this.hass && !this.loaded && !this.busy) this.load(); }
   disconnectedCallback() { this.drag = null; }
   get room() { return this.rooms.find((room) => room.name === this.roomName); }
+  // A seven-day backend must never receive a fabricated eighth row.
+  get planDays() { return DAYS.filter(day => day in this.room.week); }
+
+  setSchedules(data) {
+    this.rooms = data.rooms;
+    this.savedRooms = clone(data.rooms);
+    this.dryRun = data.dry_run;
+    const date = data.holiday_date?.split("-").reverse().join(".");
+    const holiday = data.holiday_active ? data.holiday_name || "Feiertag" : "Kein Feiertag";
+    this.holidayInfo = data.holiday_source ? [data.holiday_source, date, holiday].filter(Boolean).join(" · ") : "";
+    this.selected.clear();
+    this.dirty = false;
+  }
 
   async load() {
     this.busy = true; this.render();
     try {
       const data = await this.hass.callWS({type: "trv_schedule/get_schedules"});
-      this.rooms = data.rooms;
-      this.savedRooms = clone(data.rooms);
-      this.dryRun = data.dry_run;
+      this.setSchedules(data);
       if (!this.roomName || !this.room) this.roomName = this.rooms[0]?.name || "";
       this.loaded = true;
       this.error = "";
@@ -243,20 +254,22 @@ class TrvSchedulePanel extends HTMLElement {
     if (button.dataset.action === "clear") { this.selected.clear(); this.render(); return; }
     if (button.dataset.action === "apply") {
       if (!this.selected.size) return;
+      const changed = new Set();
       for (const key of this.selected) {
         const [day, index] = key.split(":");
         const row = this.room.week[day][Number(index)];
-        if (row) row.temperature = this.temperature;
+        if (row) { row.temperature = this.temperature; changed.add(day); }
       }
-      for (const day of DAYS) this.room.week[day] = normalized(this.room.week[day]);
-      this.selected.clear(); this.dirty = true; this.message = "Noch nicht gespeichert"; this.render(); return;
+      for (const day of changed) this.room.week[day] = normalized(this.room.week[day]);
+      this.selected.clear(); this.dirty = true; this.error = ""; this.message = "Noch nicht gespeichert"; this.render(); return;
     }
     if (button.dataset.action === "add") {
       const start = minute(this.start), end = minute(this.end);
-      if (!this.days.size || !Number.isFinite(start) || !Number.isFinite(end) || start >= end) {
+      const days = this.planDays.filter(day => this.days.has(day));
+      if (!days.length || !Number.isFinite(start) || !Number.isFinite(end) || start >= end) {
         this.error = "Bitte Tage und ein gültiges Zeitfenster auswählen."; this.render(); return;
       }
-      for (const day of this.days) this.room.week[day] = insertInterval(this.room.week[day], start, end, this.temperature);
+      for (const day of days) this.room.week[day] = insertInterval(this.room.week[day], start, end, this.temperature);
       this.selected.clear(); this.dirty = true; this.error = ""; this.message = "Noch nicht gespeichert"; this.render(); return;
     }
     if (button.dataset.action === "save") await this.save(false);
@@ -266,16 +279,39 @@ class TrvSchedulePanel extends HTMLElement {
   }
 
   async save(reset) {
+    if (!reset) {
+      const tooLong = this.planDays.find(day => this.room.week[day].length > 6);
+      if (tooLong) {
+        this.error = `${LABELS[tooLong]} · Maximal 6 Schaltpunkte pro Tag. Bitte Blöcke zusammenfassen.`;
+        this.render(); return;
+      }
+    }
     this.busy = true; this.error = ""; this.message = ""; this.render();
     try {
       const payload = {type: "trv_schedule/set_schedule", name: this.roomName};
       if (!reset) payload.week = clone(this.room.week);
       const data = await this.hass.callWS(payload);
-      this.rooms = data.rooms; this.savedRooms = clone(data.rooms); this.dirty = false;
-      this.selected.clear();
+      this.setSchedules(data);
       this.message = reset ? "YAML-Zeitplan wiederhergestellt" : this.dryRun ? "Zeitplan gespeichert · Ventilbefehle nur protokolliert" : "Zeitplan gespeichert und an das Ventil gesendet";
     } catch (error) { this.error = error.message || String(error); }
     finally { this.busy = false; this.render(); }
+  }
+
+  renderDay(day) {
+    const room = this.room;
+    const heading = day === "holiday" ? '<span class="long">Feiertage</span><span class="short">FT</span>' : LABELS[day];
+    return `<div class="dayrow"><span class="daylabel" title="${LABELS[day]}">${heading}</span><div class="track">${room.week[day].map((row, index, list) => {
+      const start = minute(row.at), end = index + 1 < list.length ? minute(list[index + 1].at) : 1440;
+      const key = `${day}:${index}`;
+      const tone = row.temperature >= 21 ? "hot" : row.temperature >= 19 ? "warm" : "cool";
+      const label = `${LABELS[day]} ${row.at}–${time(end)} · ${row.temperature} °C`;
+      const bounds = index && limits(list, index);
+      const handle = index ? `<span class="boundary" data-boundary="${key}" role="slider" tabindex="0"
+        style="left:${start / 14.4}%" aria-label="${LABELS[day]} Wechsel von ${list[index - 1].temperature} auf ${row.temperature} °C"
+        aria-valuemin="${bounds.min}" aria-valuemax="${bounds.max}" aria-valuenow="${start}" aria-valuetext="${row.at}">
+        <span class="bubble" aria-hidden="true">${row.at}</span></span>` : "";
+      return `${handle}<button type="button" class="slot ${tone} ${this.selected.has(key) ? "selected" : ""}" data-slot="${key}" style="left:${start / 14.4}%;width:${(end - start) / 14.4}%" title="${label}" aria-label="${label}" aria-pressed="${this.selected.has(key)}">${row.temperature}°</button>`;
+    }).join("")}</div></div>`;
   }
 
   render() {
@@ -305,11 +341,13 @@ class TrvSchedulePanel extends HTMLElement {
         #version a { color:inherit; text-decoration:none; }
         #version a:hover { text-decoration:underline; }
         #version code { font-size:12px; }
-        .scale,.dayrow { display:grid; grid-template-columns:42px minmax(0,1fr); align-items:center; gap:10px; }
+        .scale,.dayrow { display:grid; grid-template-columns:68px minmax(0,1fr); align-items:center; gap:10px; }
         .scale { color:var(--secondary-text-color,#66717c); font-size:10px; margin:4px 0 8px; }
         .hours { display:flex; justify-content:space-between; }
         .dayrow { margin:7px 0; }
         .daylabel { font-weight:700; }
+        .daylabel .short { display:none; }
+        .holiday-info { margin:6px 0 0; overflow-wrap:anywhere; }
         .track { height:50px; position:relative; border-radius:9px; background:var(--secondary-background-color,#edf0f2); }
         .boundary { position:absolute; top:0; width:24px; height:30px; transform:translateX(-50%); display:grid; place-items:center; z-index:2; cursor:ew-resize; touch-action:none; user-select:none; outline:none; }
         .boundary::before { content:""; width:6px; height:16px; border-radius:5px; background:var(--card-background-color,#fff); border:1px solid #253e5266; box-shadow:0 1px 3px #0002; }
@@ -327,35 +365,26 @@ class TrvSchedulePanel extends HTMLElement {
         .editgrid .card { margin:0; }
         .fields { margin:12px 0; } .field { display:flex; flex-direction:column; gap:5px; }
         .daychecks { margin:12px 0 16px; gap:7px; }
-        .daychecks label { padding:7px 9px; border:1px solid var(--divider-color,#ccd4d9); border-radius:9px; cursor:pointer; color:var(--primary-text-color,#20252b); }
+        .daychecks:has([data-day="holiday"]) { display:grid; grid-template-columns:repeat(3,1fr) minmax(max-content,1fr); }
+        .daychecks label { padding:7px 5px; text-align:center; white-space:nowrap; border:1px solid var(--divider-color,#ccd4d9); border-radius:9px; cursor:pointer; color:var(--primary-text-color,#20252b); }
         .daychecks input { accent-color:var(--primary-color,#1479ad); margin:0 4px 0 0; }
         button.action { border:0; border-radius:10px; padding:9px 14px; min-height:38px; color:#fff; background:var(--primary-color,#1479ad); font-weight:700; cursor:pointer; }
         button.action:disabled { opacity:.45; cursor:default; } button.secondary { background:var(--secondary-background-color,#edf0f2); color:var(--primary-text-color,#20252b); }
         .footer { margin-top:17px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
         .notice { min-height:18px; font-size:12px; } .notice.error { color:var(--error-color,#b43737); } .notice.success { color:#338663; }
-        @media(max-width:700px) { .editgrid { grid-template-columns:1fr; } .card { padding:14px; } .slot { font-size:10px; padding:1px; } .scale,.dayrow { grid-template-columns:24px minmax(0,1fr); gap:5px; } header { flex-wrap:wrap; gap:8px; } }
+        @media(max-width:700px) { .daylabel .long { display:none; } .daylabel .short { display:inline; } .editgrid { grid-template-columns:1fr; } .card { padding:14px; } .slot { font-size:10px; padding:1px; } .scale,.dayrow { grid-template-columns:24px minmax(0,1fr); gap:5px; } header { flex-wrap:wrap; gap:8px; } }
       </style>
       <main>
         <header><div class="title"><button type="button" class="menu" data-action="menu" aria-label="Seitenleiste umschalten">☰</button><div><div class="eyebrow">TRV Schedule Controller</div><h1>Wochenplan</h1><p>Temperaturen direkt im Ventil planen</p></div></div><div class="badges">${this.dryRun ? '<span class="badge">Vorschau · dry run</span>' : ''}<span class="badge" id="version" hidden></span></div></header>
         ${room ? `<section class="card">
           <div class="toolbar"><div><label for="room">Raum</label><br><select id="room">${this.rooms.map((item) => `<option value="${esc(item.name)}" ${item.name === this.roomName ? "selected" : ""}>${esc(item.label)}</option>`).join("")}</select></div><span class="badge">${room.source === "yaml" ? "Aus YAML" : "Im Editor gespeichert"}</span></div>
           <div class="scale"><span></span><div class="hours"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div></div>
-          ${DAYS.map((day, dayIndex) => `<div class="dayrow"><span class="daylabel">${LABELS[dayIndex]}</span><div class="track">${room.week[day].map((row, index, list) => {
-            const start = minute(row.at), end = index + 1 < list.length ? minute(list[index + 1].at) : 1440;
-            const key = `${day}:${index}`;
-            const tone = row.temperature >= 21 ? "hot" : row.temperature >= 19 ? "warm" : "cool";
-            const label = `${LABELS[dayIndex]} ${row.at}–${time(end)} · ${row.temperature} °C`;
-            const bounds = index && limits(list, index);
-            const handle = index ? `<span class="boundary" data-boundary="${key}" role="slider" tabindex="0"
-              style="left:${start / 14.4}%" aria-label="${LABELS[dayIndex]} Wechsel von ${list[index - 1].temperature} auf ${row.temperature} °C"
-              aria-valuemin="${bounds.min}" aria-valuemax="${bounds.max}" aria-valuenow="${start}" aria-valuetext="${row.at}">
-              <span class="bubble" aria-hidden="true">${row.at}</span></span>` : "";
-            return `${handle}<button type="button" class="slot ${tone} ${this.selected.has(key) ? "selected" : ""}" data-slot="${key}" style="left:${start / 14.4}%;width:${(end - start) / 14.4}%" title="${label}" aria-label="${label}" aria-pressed="${this.selected.has(key)}">${row.temperature}°</button>`;
-          }).join("")}</div></div>`).join("")}
+          ${this.planDays.map(day => this.renderDay(day)).join("")}
+          ${this.holidayInfo ? `<span class="badge holiday-info">Feiertage · ${esc(this.holidayInfo)}</span>` : ""}
           <p class="hint">Grenzen ziehen, um die Uhrzeit zu ändern. Pfeiltasten verschieben um 15 Minuten, mit Umschalt um eine Minute. Blöcke antippen, um mehrere auszuwählen.</p>
         </section>
         <div class="editgrid"><section class="card"><h2>Ausgewählte Blöcke</h2><p>${this.selected.size} ausgewählt · Zieltemperatur ändern</p><div class="fields"><div class="field"><label for="temperature">Temperatur</label><select id="temperature">${Array.from({length:63}, (_, index) => 4 + index * .5).map((value) => `<option value="${value}" ${value === this.temperature ? "selected" : ""}>${value.toFixed(1)} °C</option>`).join("")}</select></div></div><div class="actions"><button class="action" data-action="apply" ${this.selected.size ? "" : "disabled"}>Temperatur zuweisen</button><button class="action secondary" data-action="clear" ${this.selected.size ? "" : "disabled"}>Auswahl löschen</button></div></section>
-        <section class="card"><h2>Neuen Zeitraum setzen</h2><p>Für ausgewählte Tage, mit Rückkehr zum vorigen Plan am Ende</p><div class="daychecks">${DAYS.map((day, index) => `<label><input type="checkbox" data-day="${day}" ${this.days.has(day) ? "checked" : ""}>${LABELS[index]}</label>`).join("")}</div><div class="fields"><div class="field"><label for="start">Von</label>${selectTime("start", this.start)}</div><div class="field"><label for="end">Bis</label>${selectTime("end", this.end)}</div></div><button class="action secondary" data-action="add">Zeitraum hinzufügen</button></section></div>
+        <section class="card"><h2>Neuen Zeitraum setzen</h2><p>Für ausgewählte Tage, mit Rückkehr zum vorigen Plan am Ende</p><div class="daychecks">${this.planDays.map(day => `<label><input type="checkbox" data-day="${day}" ${this.days.has(day) ? "checked" : ""}>${LABELS[day]}</label>`).join("")}</div><div class="fields"><div class="field"><label for="start">Von</label>${selectTime("start", this.start)}</div><div class="field"><label for="end">Bis</label>${selectTime("end", this.end)}</div></div><button class="action secondary" data-action="add">Zeitraum hinzufügen</button></section></div>
         <section class="card footer"><div><div class="notice ${this.error ? "error" : "success"}" role="status">${esc(this.error || this.message || (this.dirty ? "Noch nicht gespeichert" : ""))}</div><p>Maximal 6 Schaltpunkte pro Tag · 4–35 °C · 0,5 °C Schritte</p></div><div class="actions"><button class="action secondary" data-action="reset" ${this.busy ? "disabled" : ""}>Auf YAML zurücksetzen</button><button class="action" data-action="save" ${this.busy || !this.dirty ? "disabled" : ""}>Zeitplan speichern</button></div></section>` : `<section class="card">${esc(this.error || (this.busy ? "Zeitpläne werden geladen …" : "Keine Räume konfiguriert"))}</section>`}
       </main>`;
     this.updateVersion();
