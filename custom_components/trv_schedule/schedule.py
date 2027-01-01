@@ -3,12 +3,58 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
+from functools import lru_cache
 from typing import Mapping, Sequence
 
 DAYS = (
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"
 )
+
+
+PLAN_DAYS = (*DAYS, "holiday")
+
+
+@lru_cache(maxsize=4)
+def _easter(year: int) -> date:
+    """Gregorian Easter Sunday using the Meeus/Jones/Butcher algorithm."""
+    a = year % 19
+    b, c = divmod(year, 100)
+    d, e = divmod(b, 4)
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    correction = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * correction) // 451
+    month, day = divmod(h + correction - 7 * m + 114, 31)
+    return date(year, month, day + 1)
+
+
+# Statutory holidays: https://im.baden-wuerttemberg.de/de/service/feiertage
+_FIXED = {
+    (1, 1): "Neujahr",
+    (1, 6): "Heilige Drei Könige",
+    (5, 1): "Tag der Arbeit",
+    (10, 3): "Tag der Deutschen Einheit",
+    (11, 1): "Allerheiligen",
+    (12, 25): "Erster Weihnachtsfeiertag",
+    (12, 26): "Zweiter Weihnachtsfeiertag",
+}
+_EASTER_OFFSETS = {
+    -2: "Karfreitag",
+    1: "Ostermontag",
+    39: "Christi Himmelfahrt",
+    50: "Pfingstmontag",
+    60: "Fronleichnam",
+}
+
+
+def holiday_name(local_date: date) -> str | None:
+    """Baden-Württemberg public holidays, calculated entirely offline."""
+    return _FIXED.get((local_date.month, local_date.day)) or _EASTER_OFFSETS.get(
+        (local_date - _easter(local_date.year)).days
+    )
 
 
 @dataclass(frozen=True)
@@ -46,10 +92,23 @@ def parse_day(rows: Sequence[Mapping[str, object]]) -> tuple[Transition, ...]:
 
 
 def parse_week(raw: Mapping[str, Sequence[Mapping[str, object]]]) -> dict[str, tuple[Transition, ...]]:
-    """Require all seven days so the valve never runs a stale schedule."""
-    if set(raw) != set(DAYS):
-        raise ValueError("A schedule must define exactly Monday through Sunday")
-    return {day: parse_day(raw[day]) for day in DAYS}
+    """Upgrade seven-day plans with an independently editable Sunday copy."""
+    if set(raw) not in (set(DAYS), set(PLAN_DAYS)):
+        raise ValueError("Define Monday through Sunday and optionally holiday")
+    week = {day: parse_day(raw[day]) for day in DAYS}
+    week["holiday"] = parse_day(raw.get("holiday", raw["sunday"]))
+    return week
+
+
+def valve_week(
+    week: Mapping[str, tuple[Transition, ...]], today: date
+) -> dict[str, tuple[Transition, ...]]:
+    """Stage tomorrow before midnight and restore past holidays for next week."""
+    result = {day: week[day] for day in DAYS}
+    for when in (today, today + timedelta(days=1)):
+        if holiday_name(when):
+            result[DAYS[when.weekday()]] = week["holiday"]
+    return result
 
 
 def encode_day(transitions: Sequence[Transition]) -> str:
@@ -69,13 +128,15 @@ def serialize_week(week: Mapping[str, Sequence[Transition]]) -> dict[str, list[d
     """Store and expose the validated schedule in the same shape as YAML."""
     return {
         day: [{"at": item.time, "temperature": item.temperature} for item in week[day]]
-        for day in DAYS
+        for day in PLAN_DAYS
     }
 
 
 def temperature_at(week: Mapping[str, Sequence[Transition]], local_now: datetime) -> float:
-    """Find the active target; used only when pause needs a fallback target."""
+    """Resolve the target in an editor plan or an already projected valve week."""
     day = DAYS[local_now.weekday()]
+    if "holiday" in week and holiday_name(local_now.date()):
+        day = "holiday"
     minute = local_now.hour * 60 + local_now.minute
     return next(
         item.temperature for item in reversed(week[day]) if item.minute <= minute

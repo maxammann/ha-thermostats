@@ -63,6 +63,15 @@ class ActiveScheduleTests(unittest.IsolatedAsyncioTestCase):
         sensor.datetime = self.clock
         return sensor.ControlReasonSensor(self.c, self.room)
 
+    async def test_status_uses_local_holiday_target_before_utc_midnight(self):
+        self.room.week["holiday"] = (self.trv.Transition(0, 19),)
+        self.room.controller.observed_mode = "auto"
+        self.clock.now.return_value = datetime(2026, 12, 31, 23, tzinfo=timezone.utc)
+        attrs = self.snapshot().extra_state_attributes
+        self.assertEqual(attrs["holiday"], "Neujahr")
+        self.assertEqual(attrs["scheduled_temperature"], 19)
+        self.assertEqual(attrs["requested_mode"], "auto")
+
     async def test_weekend_target_on_monday_queries_then_notifies_and_recovers(self):
         await self.at(0, AUTO)
         await self.at(4)

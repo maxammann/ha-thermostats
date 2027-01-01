@@ -27,7 +27,10 @@ from homeassistant.helpers.storage import Store
 from .bridge import BridgeMonitor
 from .controller import RoomController
 from .issues import DOMAIN, Repairs
-from .schedule import DAYS, encode_day, matches_reported_day, parse_week, serialize_week, temperature_at
+from .schedule import (
+    DAYS, Transition, encode_day, holiday_name, matches_reported_day,
+    parse_week, serialize_week, temperature_at, valve_week,
+)
 from .valve import ValveLimits
 from .verification import ScheduleCheck
 from .panel import async_register as async_register_panel
@@ -67,6 +70,7 @@ class Room:
         self.sensor_was_local = False
         self.smart_control_warned = False
         self.verification = ScheduleCheck()
+        self.sent_schedule: dict[str, tuple[Transition, ...]] = {}
         self.reported_schedules: dict[str, str] = {}
         self.next_schedule_retry: datetime | None = None
 
@@ -151,8 +155,8 @@ class Coordinator:
         )
         for room in self.rooms.values():
             await self._write_limits(room)
-            await self._write_schedule(room)
-            room.next_schedule_retry = datetime.now(timezone.utc) + timedelta(minutes=5)
+            async with room.lock:
+                await self._write_schedule(room)
             await self._mirror_sensor(room, force=True)
             await self._publish(
                 room,
@@ -200,18 +204,27 @@ class Coordinator:
         )
 
     async def _write_schedule(self, room: Room, days=DAYS) -> None:
-        # Z2M documents these fields as write-only; send every day at startup.
+        # Only the seven native weekday keys may reach Zigbee2MQTT.
+        plan = valve_week(room.week, datetime.now(timezone.utc).astimezone(self.local_zone).date())
         for day in days:
             await self._publish(
                 room,
-                {f"weekly_schedule_{day}": encode_day(room.week[day])},
+                {f"weekly_schedule_{day}": encode_day(plan[day])},
                 "weekly schedule",
             )
+            room.sent_schedule[day] = plan[day]
+            room.next_schedule_retry = datetime.now(timezone.utc) + timedelta(minutes=5)
 
     def schedule_data(self) -> dict:
         """Return editable schedules without exposing MQTT names or entity IDs."""
+        today = datetime.now(timezone.utc).astimezone(self.local_zone).date()
+        holiday = holiday_name(today)
         return {
             "dry_run": self.dry_run,
+            "holiday_source": "Baden-Württemberg",
+            "holiday_date": today.isoformat(),
+            "holiday_active": holiday is not None,
+            "holiday_name": holiday,
             "rooms": [
                 {
                     "name": room.name,
@@ -232,6 +245,9 @@ class Coordinator:
         else:
             week = parse_week(raw_week)
         async with self._schedule_lock, room.lock:
+            # A pre-upgrade tab must not discard an edited holiday on save.
+            if raw_week is not None and "holiday" not in raw_week:
+                week["holiday"] = room.week["holiday"]
             overrides = dict(self._schedule_overrides)
             if raw_week is None:
                 overrides.pop(name, None)
@@ -243,17 +259,22 @@ class Coordinator:
             room.week = week
             self.repairs.clear("invalid_schedule", name)
             await self._write_schedule(room)
-            room.next_schedule_retry = datetime.now(timezone.utc) + timedelta(minutes=5)
             await self._reconcile(room)
 
     async def _repair_schedule(self, room: Room) -> None:
         """Retry one unconfirmed valve day at a time without flooding Zigbee."""
         now = datetime.now(timezone.utc)
+        plan = valve_week(room.week, now.astimezone(self.local_zone).date())
+        # Stage and restore only changed days, even without any valve reports.
+        # A failed publish leaves that day pending for the next timer tick.
+        changed = [day for day, sent in room.sent_schedule.items() if sent != plan[day]]
+        if changed:
+            await self._write_schedule(room, days=changed)
         stale = next(
             (
                 day for day in DAYS
                 if day in room.reported_schedules
-                and not matches_reported_day(room.week[day], room.reported_schedules[day])
+                and not matches_reported_day(plan[day], room.reported_schedules[day])
             ),
             None,
         )
@@ -261,7 +282,6 @@ class Coordinator:
         if stale is None or (room.next_schedule_retry is not None and now < room.next_schedule_retry):
             return
         await self._write_schedule(room, days=(stale,))
-        room.next_schedule_retry = now + timedelta(minutes=5)
         _LOGGER.warning("%s: retrying stale %s valve schedule", room.name, stale)
 
     async def _reconcile(self, room: Room) -> None:
@@ -274,7 +294,8 @@ class Coordinator:
             and room.controller.observed_mode == "auto"
             and room.controller.pending_mode is None
         )
-        if check.check(room.week, now, now.astimezone(self.local_zone), enabled):
+        local_now = now.astimezone(self.local_zone)
+        if check.check(valve_week(room.week, local_now.date()), now, local_now, enabled):
             await self._publish(
                 room, {"system_mode": "", "occupied_heating_setpoint": ""},
                 "verify active schedule", suffix="get",

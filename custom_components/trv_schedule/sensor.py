@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
 from . import DOMAIN
-from .schedule import temperature_at
+from .schedule import holiday_name, temperature_at
 
 if TYPE_CHECKING:
     from . import Coordinator, Room
@@ -100,6 +100,8 @@ class ControlReasonSensor(SensorEntity):
             ),
             "dry_run": self._coordinator.dry_run,
         }
+        if holiday := holiday_name(local_now.date()):
+            attrs["holiday"] = holiday
         if sources:
             attrs["vacation_source"] = ", ".join(sources)
         if self._room.bridge_issue:

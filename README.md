@@ -60,6 +60,43 @@ Each day needs a transition at `00:00` and can have at most six transitions.
 Temperatures must be 4–35°C in 0.5°C steps. The valve changes its target at
 each transition; this integration does not predict warm-up time.
 
+### Feiertage
+
+The eighth **Feiertage** row in **Wochenplan** (shown as **FT** on narrow
+screens) sets a separate public holiday plan for each room. Select blocks,
+drag boundaries, or choose **Feiertage** under **Neuen Zeitraum setzen**,
+then click **Zeitplan speichern**. The badge shows the local date and
+holiday when the planner last loaded or saved.
+
+The scheduler calculates [Baden-Württemberg public holidays](https://im.baden-wuerttemberg.de/de/service/feiertage)
+locally using the configured time zone. These rules are built in and
+require no calendar, helper, or network access. The holiday plan replaces
+the usual weekday even on weekends.
+
+**Urlaub always takes priority.** If the global or room Urlaub switch is on,
+the valve holds `away_temperature` through holidays. Turning off one switch
+while the other is on keeps the room in Urlaub. Once both are off, the
+holiday plan resumes in Auto unless heating is paused. Manual overrides
+and pause also take priority over the holiday plan.
+
+The Heizsteuerung sensor includes the holiday
+name in its `holiday` attribute and shows the holiday target in
+`scheduled_temperature`.
+
+**Upgrade behavior:** Seven-day YAML and saved plans automatically start
+using a copy of that room's Sunday on public holidays. Saving in the editor
+stores all eight days independently. YAML can also define `schedule.holiday`
+using the same format as `schedule.sunday`.
+
+The valve has only seven weekdays. The controller programs a holiday into
+its weekday one day ahead, then restores the normal weekday after the holiday.
+Startup and saves send the effective seven days. If the controller or Zigbee
+connection is offline during an update, the valve continues its last received
+week. A missed restoration can repeat a holiday the following week until the
+plan is resynchronized.
+
+### Testing with a valve
+
 Keep `dry_run: true` first. The integration logs each control command it would
 publish, without changing a valve. It sends a read-only state query to populate
 the status sensors. For a live one-room trial, temporarily configure only that

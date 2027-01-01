@@ -31,3 +31,8 @@ trv_schedule:
           - {at: '18:00', temperature: 20}
           - {at: '23:00', temperature: 16}
         sunday: *weekend
+        # Baden-Württemberg public holidays. Defaults to Sunday if omitted.
+        holiday:
+          - {at: '00:00', temperature: 16}
+          - {at: '10:00', temperature: 20}
+          - {at: '21:30', temperature: 16}
