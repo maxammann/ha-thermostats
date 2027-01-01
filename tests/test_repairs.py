@@ -161,14 +161,14 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_plan_save_keeps_last_plan_and_deadline_save_is_independent(self):
         self.c.schedule_store.async_save.side_effect = OSError()
         with self.assertRaises(OSError):
-            await self.c.set_schedule(self.room.name, self.raw["schedule"])
+            await self.c.set_schedule(self.room.name, self.raw["schedule"], self.room.revision)
         self.assertEqual(self.c.schedule_data()["rooms"][0]["source"], "yaml")
         self.publish.assert_not_awaited()
         self.room.controller.manual_until = self.now + timedelta(hours=3)
         await self.c._save_deadlines()
         issue = self.assert_issue("schedule_save", global_issue=True)
         self.c.schedule_store.async_save.side_effect = None
-        await self.c.set_schedule(self.room.name, self.raw["schedule"])
+        await self.c.set_schedule(self.room.name, self.raw["schedule"], self.room.revision)
         self.delete.assert_called_once_with(*issue)
 
     async def test_deadline_failure_clears_after_successful_write(self):
@@ -190,7 +190,7 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs("trv_for_test", "WARNING"):
             await self.c.start()
         issue = self.assert_issue("invalid_schedule")
-        await self.c.set_schedule(self.room.name, None)
+        await self.c.set_schedule(self.room.name, None, self.c.rooms[self.room.name].revision)
         self.delete.assert_called_once_with(*issue)
 
     def test_translations_have_matching_placeholders(self):

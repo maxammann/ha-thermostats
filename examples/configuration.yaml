@@ -19,7 +19,7 @@ trv_schedule:
         monday: &weekday
           - {at: '00:00', temperature: 16}
           - {at: '18:00', temperature: 20}
-          - {at: '23:00', temperature: 16}
+          - {at: '21:30', temperature: 16}
         tuesday: *weekday
         wednesday: *weekday
         thursday: *weekday
@@ -29,5 +29,5 @@ trv_schedule:
           - {at: '09:00', temperature: 20}
           - {at: '11:00', temperature: 16}
           - {at: '18:00', temperature: 20}
-          - {at: '23:00', temperature: 16}
+          - {at: '21:30', temperature: 16}
         sunday: *weekend
