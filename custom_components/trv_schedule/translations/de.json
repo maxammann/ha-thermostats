@@ -65,5 +65,17 @@
       "title": "Endzeiten für den manuellen Betrieb konnten nicht gespeichert werden",
       "description": "Prüfe Speicherplatz und Protokolle von Home Assistant. Nach einem Neustart können veraltete Endzeiten gelten. Kontrolliere den manuellen Betrieb im Dashboard."
     }
+  },
+  "services": {
+    "resume": {
+      "name": "Regelung nach Schutzstopp fortsetzen",
+      "description": "Aktiviere die Regelung wieder, nachdem du das Ventil und die Verbindung geprüft hast.",
+      "fields": {
+        "room": {
+          "name": "Raum",
+          "description": "Genauer Raumname aus configuration.yaml."
+        }
+      }
+    }
   }
 }

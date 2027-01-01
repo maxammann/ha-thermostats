@@ -27,6 +27,8 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
         self.c.rooms[self.room.name] = self.room
         self.c.store = AsyncMock()
         self.c.schedule_store = AsyncMock()
+        self.c.stop_store = AsyncMock()
+        self.c.stop_store.async_load.return_value = {}
         self.publish = trv.mqtt.async_publish = AsyncMock()
         self.create = trv.ir.async_create_issue
         self.delete = trv.ir.async_delete_issue
