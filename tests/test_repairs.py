@@ -87,7 +87,9 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_short_sensor_outage_recovers_and_shutdown_cancels_pending_check(self):
         await self.c._mirror_sensor(self.room)
-        self.hass.states["sensor.room"] = SimpleNamespace(state="19")
+        self.hass.states["sensor.room"] = SimpleNamespace(
+            state="19", last_reported=self.now, attributes={"unit_of_measurement": "°C"}
+        )
         await self.c._mirror_sensor(self.room)
         self.delay.return_value.assert_called_once()
         self.hass.states.clear()
@@ -105,10 +107,18 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
         await self.c._mirror_sensor(self.room)
         issue = self.assert_issue("room_sensor")
         self.publish.assert_awaited_once()
-        self.hass.states["sensor.room"] = SimpleNamespace(state="20.5")
+        self.hass.states["sensor.room"] = SimpleNamespace(
+            state="20.5", last_reported=self.now, attributes={"unit_of_measurement": "°C"}
+        )
         await self.c._mirror_sensor(self.room)
         self.delete.assert_called_once_with(*issue)
         self.assertFalse(self.room.sensor_was_local)
+
+    async def test_local_sensor_by_choice_does_not_trigger_outage(self):
+        self.room.room_sensor = None
+        await self.c._mirror_sensor(self.room, force=True)
+        self.delay.assert_not_called()
+        self.assertTrue(self.room.sensor_was_local)
 
     async def test_mode_retry_does_not_reset_grace_and_partial_report_cannot_clear(self):
         self.room.controller.observed_mode = "heat"
