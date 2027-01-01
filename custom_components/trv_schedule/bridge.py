@@ -1,4 +1,4 @@
-"""Watch Zigbee2MQTT device recognition without controlling the bridge."""
+"""Watch Zigbee2MQTT device recognition and forward live startup evidence."""
 
 from __future__ import annotations
 
@@ -47,6 +47,8 @@ class BridgeMonitor:
             if state in ("online", "offline"):
                 self._offline = state == "offline"
                 self._coordinator.repairs.watch("bridge_offline", None, self._offline)
+                if self._coordinator.clock_recovery:
+                    self._coordinator.clock_recovery.bridge_state(not self._offline and not message.retain)
                 # Retained state is also delivered when only HA reconnects.
                 if self._offline:
                     self._awaiting_inventory.clear()
@@ -57,6 +59,8 @@ class BridgeMonitor:
             return
         if topic == "devices" and isinstance(data, list):
             self._inventory(data, message.retain)
+            if self._coordinator.clock_recovery and not message.retain:
+                self._coordinator.clock_recovery.inventory(data)
         elif topic == "event" and not message.retain and isinstance(data, dict):
             if data.get("type") == "device_interview" and isinstance(data.get("data"), dict):
                 self._interview(data["data"])
