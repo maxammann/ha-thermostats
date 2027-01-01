@@ -138,7 +138,9 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
             await self.c._handle_report(self.room, report, self.now)
         self.create.assert_not_called()
         await self.c._handle_report(self.room, {"smart_temperature_control": False}, self.now)
-        self.c.valve_limits = self.trv.ValveLimits(maximum_open_percent=80)
+        self.room.valve_settings = self.trv.ValveSettings.from_config(
+            {"valve_limits": {"maximum_open_percent": 80}}
+        )
         with self.assertLogs("trv_for_test", "WARNING"):
             await self.c._handle_report(self.room, report, self.now)
         await self.c._handle_report(self.room, report, self.now)
@@ -146,16 +148,24 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
         await self.c._handle_report(self.room, {"smart_temperature_control": False}, self.now)
         self.delete.assert_called_once_with(*issue)
 
+    async def test_requested_adaptive_mode_does_not_raise_opening_limit(self):
+        self.room.valve_settings = self.trv.ValveSettings.from_config({"smart_adaptive": True})
+        report = {"system_mode": "auto", "smart_temperature_control": True}
+        await self.c._handle_report(self.room, report, self.now)
+        self.assertTrue(self.room.observed_smart_adaptive)
+        self.assertFalse(self.room.smart_control_warned)
+        self.create.assert_not_called()
+
     async def test_publish_failure_is_not_swallowed_and_another_room_cannot_clear_it(self):
         self.publish.side_effect = OSError("broker error")
         for _ in range(2):
             with self.assertRaises(OSError):
-                await self.c._write_limits(self.room)
+                await self.c._write_valve_settings(self.room)
         other = self.trv.Room({**self.raw, "name": "Other", "friendly_name": "B"}, 180, None)
         self.publish.side_effect = None
-        await self.c._write_limits(other)
+        await self.c._write_valve_settings(other)
         issue = self.assert_issue("mqtt_publish")
-        await self.c._write_limits(self.room)
+        await self.c._write_valve_settings(self.room)
         self.delete.assert_called_once_with(*issue)
 
     async def test_failed_plan_save_keeps_last_plan_and_deadline_save_is_independent(self):

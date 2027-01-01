@@ -28,7 +28,7 @@ from .bridge import BridgeMonitor
 from .controller import RoomController
 from .issues import DOMAIN, Repairs
 from .schedule import DAYS, encode_day, matches_reported_day, parse_week, serialize_week, temperature_at
-from .valve import ValveLimits
+from .valve import ValveSettings
 from .verification import ScheduleCheck
 from .panel import async_register as async_register_panel
 
@@ -42,12 +42,19 @@ def _is_on(hass: HomeAssistant, entity_id: str | None) -> bool:
 
 
 class Room:
-    def __init__(self, raw: dict, manual_minutes: int, saved_until: str | None) -> None:
+    def __init__(
+        self,
+        raw: dict,
+        manual_minutes: int,
+        saved_until: str | None,
+        valve_settings: ValveSettings | None = None,
+    ) -> None:
         self.name = str(raw["name"])
         self.friendly_name = str(raw["friendly_name"])
         self.bridge_issue: str | None = None
         self.room_sensor = raw.get("room_sensor")
         self.local_vacation = raw.get("local_vacation")
+        self.valve_settings = valve_settings or ValveSettings.from_config({}, raw)
         self.week = parse_week(raw["schedule"])
         self.away_temperature = float(raw.get("away_temperature", 16))
         if self.away_temperature * 2 != int(self.away_temperature * 2):
@@ -69,6 +76,7 @@ class Room:
         self.verification = ScheduleCheck()
         self.reported_schedules: dict[str, str] = {}
         self.next_schedule_retry: datetime | None = None
+        self.observed_smart_adaptive: bool | None = None
 
 
 class Coordinator:
@@ -82,7 +90,8 @@ class Coordinator:
         self.manual_minutes = int(raw.get("manual_minutes", RoomController.DEFAULT_MANUAL_MINUTES))
         if self.manual_minutes < 1:
             raise ValueError("manual_minutes must be positive")
-        self.valve_limits = ValveLimits.from_config(raw.get("valve_limits"))
+        self.raw_config = raw
+        ValveSettings.from_config(raw)
         self.raw_rooms = raw["rooms"]
         self.rooms: dict[str, Room] = {}
         self._listeners: dict[str, set[Callable[[], None]]] = {}
@@ -104,7 +113,12 @@ class Coordinator:
         cleaned_overrides = not isinstance(stored_overrides, dict)
         self._last_saved = dict(saved)
         for raw in self.raw_rooms:
-            room = Room(raw, self.manual_minutes, saved.get(str(raw["name"])))
+            room = Room(
+                raw,
+                self.manual_minutes,
+                saved.get(str(raw["name"])),
+                ValveSettings.from_config(self.raw_config, raw),
+            )
             if room.name in self._schedule_overrides:
                 try:
                     room.week = parse_week(self._schedule_overrides[room.name])
@@ -150,13 +164,17 @@ class Coordinator:
             self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._stop)
         )
         for room in self.rooms.values():
-            await self._write_limits(room)
+            await self._write_valve_settings(room)
             await self._write_schedule(room)
             room.next_schedule_retry = datetime.now(timezone.utc) + timedelta(minutes=5)
             await self._mirror_sensor(room, force=True)
             await self._publish(
                 room,
-                {"system_mode": "", "occupied_heating_setpoint": ""},
+                {
+                    "system_mode": "",
+                    "occupied_heating_setpoint": "",
+                    "smart_temperature_control": "",
+                },
                 "initial state query",
                 suffix="get",
             )
@@ -194,10 +212,9 @@ class Coordinator:
             )
         _LOGGER.info("Sent %s: %s (%s)", room.name, payload, reason)
 
-    async def _write_limits(self, room: Room) -> None:
-        await self._publish(
-            room, self.valve_limits.mqtt_payload(), "global valve limits"
-        )
+    async def _write_valve_settings(self, room: Room) -> None:
+        for payload in room.valve_settings.mqtt_payloads():
+            await self._publish(room, payload, "global valve settings")
 
     async def _write_schedule(self, room: Room, days=DAYS) -> None:
         # Z2M documents these fields as write-only; send every day at startup.
@@ -321,18 +338,24 @@ class Coordinator:
         self, room: Room, payload: dict, received_at: datetime
     ) -> None:
         async with room.lock:
-            if payload.get("smart_temperature_control") is True:
-                if not room.smart_control_warned:
+            observed_adaptive = payload.get("smart_temperature_control")
+            if isinstance(observed_adaptive, bool):
+                room.observed_smart_adaptive = observed_adaptive
+                mismatch = observed_adaptive != room.valve_settings.smart_adaptive
+                if mismatch and not self.dry_run and not room.smart_control_warned:
                     _LOGGER.warning(
-                        "%s has smart temperature control enabled; Zigbee2MQTT may ignore the valve opening limit",
+                        "%s reports smart_temperature_control=%s, but configuration requests %s",
                         room.name,
+                        observed_adaptive,
+                        room.valve_settings.smart_adaptive,
                     )
                     room.smart_control_warned = True
-                    if not self.dry_run and self.valve_limits.maximum_open_percent < 100:
+                    if observed_adaptive and room.valve_settings.limits.maximum_open_percent < 100:
                         self.repairs.report("opening_limit", room.name)
-            elif payload.get("smart_temperature_control") is False:
-                room.smart_control_warned = False
-                self.repairs.clear("opening_limit", room.name)
+                elif not mismatch:
+                    room.smart_control_warned = False
+                if not observed_adaptive:
+                    self.repairs.clear("opening_limit", room.name)
             room.verification.observe(payload, received_at)
             before = room.controller.manual_until
             room.controller.observe(payload, received_at)
