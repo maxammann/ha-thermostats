@@ -161,3 +161,42 @@ class HolidayCoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.c.hass.states["input_boolean.away"] = SimpleNamespace(state="on")
         await self.tick(self.now + timedelta(hours=5))
         self.assertEqual(self.publish.await_args.args[1]["occupied_heating_setpoint"], 16)
+
+    async def test_urlaub_spans_midnight_and_overrides_holiday_until_both_switches_clear(self):
+        global_away = self.c.global_vacation
+        local_away = self.room.local_vacation = "input_boolean.room_away"
+        self.clock.now.return_value = self.now - timedelta(hours=1)
+        await self.c._write_schedule(self.room)
+        self.publish.reset_mock()
+
+        async def switch(entity, value):
+            self.c.hass.states[entity] = SimpleNamespace(state=value)
+            self.c._state_changed(SimpleNamespace(data={"entity_id": entity}))
+            self.assertEqual(len(self.tasks), 1)
+            await self.tasks.pop()
+
+        hold = {"system_mode": "heat", "occupied_heating_setpoint": 16}
+        await switch(global_away, "on")
+        self.publish.assert_awaited_once_with(self.room, hold, "vacation")
+        await self.c._handle_report(self.room, hold, self.clock.now.return_value)
+        self.publish.reset_mock()
+        await self.tick(self.now)
+        await self.tick(self.now + timedelta(hours=10))
+        self.assertEqual(self.c.schedule_data()["holiday_name"], "Neujahr")
+        self.assertEqual(self.room.controller.status_reason(self.clock.now.return_value), "vacation")
+        await switch(local_away, "on")
+        await switch(global_away, "off")
+        self.assertEqual(self.room.controller.status_reason(self.clock.now.return_value), "vacation")
+        self.publish.assert_not_awaited()
+
+        # Even if the valve reports the holiday target, local Urlaub wins.
+        await self.c._handle_report(self.room, {
+            "system_mode": "auto", "occupied_heating_setpoint": 21,
+        }, self.clock.now.return_value)
+        self.publish.assert_awaited_once_with(self.room, hold, "vacation")
+        await self.c._handle_report(self.room, hold, self.clock.now.return_value)
+        self.publish.reset_mock()
+        await switch(local_away, "off")
+        self.publish.assert_awaited_once_with(self.room, {"system_mode": "auto"}, "weekly schedule")
+        self.assertEqual(self.room.sent_schedule["friday"], self.room.week["holiday"])
+        self.assertEqual(self.room.controller.status_reason(self.clock.now.return_value), "schedule")

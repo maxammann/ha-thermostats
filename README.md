@@ -71,8 +71,15 @@ holiday when the planner last loaded or saved.
 The scheduler calculates [Baden-Württemberg public holidays](https://im.baden-wuerttemberg.de/de/service/feiertage)
 locally using the configured time zone. These rules are built in and
 require no calendar, helper, or network access. The holiday plan replaces
-the usual weekday even on weekends. Manual control, vacation and pause
-retain their usual priority. The Heizsteuerung sensor includes the holiday
+the usual weekday even on weekends.
+
+**Urlaub always takes priority.** If the global or room Urlaub switch is on,
+the valve holds `away_temperature` through holidays. Turning off one switch
+while the other is on keeps the room in Urlaub. Once both are off, the
+holiday plan resumes in Auto unless heating is paused. Manual overrides
+and pause also take priority over the holiday plan.
+
+The Heizsteuerung sensor includes the holiday
 name in its `holiday` attribute and shows the holiday target in
 `scheduled_temperature`.
 
